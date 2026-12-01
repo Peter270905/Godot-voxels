@@ -8,6 +8,7 @@
 #include "../util/godot/core/packed_arrays.h"
 #include "../util/math/color.h"
 #include "../util/memory/memory.h"
+#include "../util/godot/core/string.h"
 #include "../util/string/format.h"
 #include "metadata/voxel_metadata_variant.h"
 
@@ -881,6 +882,36 @@ TypedArray<Image> VoxelBuffer::debug_print_sdf_y_slices(float scale) const {
 	return images;
 }
 
+bool VoxelBuffer::has_block_palette() const {
+	return _buffer->has_block_palette();
+}
+
+void VoxelBuffer::set_voxel_by_name(const String &block_name, int x, int y, int z) {
+	_buffer->set_voxel_by_name(zylann::godot::to_std_string(block_name), x, y, z);
+}
+
+String VoxelBuffer::get_voxel_name(int x, int y, int z) const {
+	const StdString name = _buffer->get_voxel_name(x, y, z);
+	return zylann::godot::to_godot(name);
+}
+
+PackedStringArray VoxelBuffer::get_block_palette() const {
+	PackedStringArray arr;
+	const StdVector<zylann::voxel::VoxelBuffer::PaletteEntry> &pal = _buffer->get_block_palette();
+	arr.resize(pal.size());
+	String *w = arr.ptrw();
+	for (size_t i = 0; i < pal.size(); ++i) {
+		if (!pal[i].name.empty()) {
+			w[i] = zylann::godot::to_godot(pal[i].name);
+		} else if (pal[i].legacy_id != 0) {
+			w[i] = "#" + String::num_uint64(pal[i].legacy_id);
+		} else {
+			w[i] = String();
+		}
+	}
+	return arr;
+}
+
 void VoxelBuffer::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("create", "sx", "sy", "sz"), &VoxelBuffer::_b_create);
 
@@ -897,6 +928,10 @@ void VoxelBuffer::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_voxel", "x", "y", "z", "channel"), &VoxelBuffer::get_voxel, DEFVAL(0));
 	ClassDB::bind_method(D_METHOD("get_voxel_f", "x", "y", "z", "channel"), &VoxelBuffer::get_voxel_f, DEFVAL(0));
 	ClassDB::bind_method(D_METHOD("get_voxel_v", "pos", "channel"), &VoxelBuffer::get_voxel_v, DEFVAL(0));
+	ClassDB::bind_method(D_METHOD("has_block_palette"), &VoxelBuffer::has_block_palette);
+	ClassDB::bind_method(D_METHOD("set_voxel_by_name", "block_name", "x", "y", "z"), &VoxelBuffer::set_voxel_by_name);
+	ClassDB::bind_method(D_METHOD("get_voxel_name", "x", "y", "z"), &VoxelBuffer::get_voxel_name);
+	ClassDB::bind_method(D_METHOD("get_block_palette"), &VoxelBuffer::get_block_palette);
 	ClassDB::bind_method(D_METHOD("get_voxel_tool"), &VoxelBuffer::get_voxel_tool);
 
 	ClassDB::bind_method(

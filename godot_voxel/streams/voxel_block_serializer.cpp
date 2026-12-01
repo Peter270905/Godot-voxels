@@ -247,9 +247,26 @@ bool deserialize_metadata(Span<const uint8_t> p_src, VoxelBuffer &buffer) {
 	return true;
 }
 
+size_t get_palette_size_in_bytes(const VoxelBuffer &buffer) {
+	if (!buffer.has_block_palette()) {
+		return 0;
+	}
+	const StdVector<VoxelBuffer::PaletteEntry> &pal = buffer.get_block_palette();
+	size_t size = sizeof(uint16_t); // entry count
+	for (const VoxelBuffer::PaletteEntry &entry : pal) {
+		size += sizeof(uint8_t); // kind flag: 0 = legacy_id, 1 = named
+		if (entry.name.empty()) {
+			size += sizeof(uint32_t);
+		} else {
+			size += sizeof(uint16_t) + entry.name.size();
+		}
+	}
+	return size;
+}
+
 size_t get_size_in_bytes(const VoxelBuffer &buffer, size_t &metadata_size) {
 	// Version and size
-	size_t size = 1 * sizeof(uint8_t) + 3 * sizeof(uint16_t);
+	size_t size = 1 * sizeof(uint8_t) + 3 * sizeof(uint16_t) + get_palette_size_in_bytes(buffer);
 
 	const Vector3i size_in_voxels = buffer.get_size();
 
@@ -302,7 +319,8 @@ SerializeResult serialize(const VoxelBuffer &voxel_buffer) {
 
 	MemoryWriter f(dst_data, ENDIANNESS_LITTLE_ENDIAN);
 
-	f.store_8(BLOCK_FORMAT_VERSION);
+	const bool has_palette = voxel_buffer.has_block_palette();
+	f.store_8(has_palette ? BLOCK_FORMAT_VERSION : BLOCK_FORMAT_VERSION_LEGACY_NO_PALETTE);
 
 	ERR_FAIL_COND_V(
 			voxel_buffer.get_size().x > std::numeric_limits<uint16_t>().max(), SerializeResult(dst_data, false)
@@ -318,6 +336,27 @@ SerializeResult serialize(const VoxelBuffer &voxel_buffer) {
 			voxel_buffer.get_size().z > std::numeric_limits<uint16_t>().max(), SerializeResult(dst_data, false)
 	);
 	f.store_16(voxel_buffer.get_size().z);
+
+	if (has_palette) {
+		const StdVector<VoxelBuffer::PaletteEntry> &pal = voxel_buffer.get_block_palette();
+		ERR_FAIL_COND_V(pal.size() > std::numeric_limits<uint16_t>().max(), SerializeResult(dst_data, false));
+		f.store_16(static_cast<uint16_t>(pal.size()));
+		for (const VoxelBuffer::PaletteEntry &entry : pal) {
+			if (entry.name.empty()) {
+				f.store_8(0);
+				f.store_32(entry.legacy_id);
+			} else {
+				ERR_FAIL_COND_V(
+						entry.name.size() > std::numeric_limits<uint16_t>().max(), SerializeResult(dst_data, false)
+				);
+				f.store_8(1);
+				f.store_16(static_cast<uint16_t>(entry.name.size()));
+				f.store_buffer(Span<const uint8_t>(
+						reinterpret_cast<const uint8_t *>(entry.name.data()), 0, entry.name.size()
+				));
+			}
+		}
+	}
 
 	for (unsigned int channel_index = 0; channel_index < VoxelBuffer::MAX_CHANNELS; ++channel_index) {
 		const VoxelBuffer::Compression compression = voxel_buffer.get_channel_compression(channel_index);
@@ -606,8 +645,12 @@ bool deserialize(Span<const uint8_t> p_data, VoxelBuffer &out_voxel_buffer) {
 			return deserialize(to_span(migrated_data), out_voxel_buffer);
 		} break;
 
+		case BLOCK_FORMAT_VERSION_LEGACY_NO_PALETTE:
+		case BLOCK_FORMAT_VERSION:
+			break;
+
 		default:
-			ERR_FAIL_COND_V(format_version != BLOCK_FORMAT_VERSION, false);
+			ERR_FAIL_V_MSG(false, "Unsupported voxel block format version: " + String::num_int64(format_version));
 	}
 
 	const unsigned int size_x = f.get_16();
@@ -615,6 +658,38 @@ bool deserialize(Span<const uint8_t> p_data, VoxelBuffer &out_voxel_buffer) {
 	const unsigned int size_z = f.get_16();
 
 	out_voxel_buffer.create(Vector3i(size_x, size_y, size_z));
+
+	if (format_version == BLOCK_FORMAT_VERSION) {
+		const uint16_t pal_count = f.get_16();
+		StdVector<VoxelBuffer::PaletteEntry> pal;
+		pal.reserve(pal_count);
+		StdVector<uint8_t> name_buf;
+		for (uint16_t i = 0; i < pal_count; ++i) {
+			const uint8_t kind = f.get_8();
+			VoxelBuffer::PaletteEntry entry;
+			if (kind == 0) {
+				entry.legacy_id = f.get_32();
+			} else if (kind == 1) {
+				const uint16_t len = f.get_16();
+				name_buf.resize(len);
+				if (len > 0) {
+					const size_t read_len = f.get_buffer(to_span(name_buf));
+					if (read_len != len) {
+						ERR_PRINT("Unexpected end of file while reading block palette");
+						return false;
+					}
+					entry.name.assign(reinterpret_cast<const char *>(name_buf.data()), len);
+				}
+			} else {
+				ERR_PRINT("Unknown block palette entry kind");
+				return false;
+			}
+			pal.push_back(std::move(entry));
+		}
+		out_voxel_buffer.set_palette_from_deserializer(std::move(pal));
+	} else {
+		out_voxel_buffer.clear_block_palette();
+	}
 
 	for (unsigned int channel_index = 0; channel_index < VoxelBuffer::MAX_CHANNELS; ++channel_index) {
 		const uint8_t fmt = f.get_8();

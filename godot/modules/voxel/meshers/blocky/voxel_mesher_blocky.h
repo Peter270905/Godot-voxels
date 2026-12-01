@@ -85,6 +85,7 @@ public:
 		StdVector<Vector3f> positions;
 		StdVector<Vector3f> normals;
 		StdVector<Vector2f> uvs;
+		StdVector<Vector2f> uv2s;
 		StdVector<Color> colors;
 		StdVector<int> indices;
 		StdVector<float> tangents;
@@ -93,6 +94,7 @@ public:
 			positions.clear();
 			normals.clear();
 			uvs.clear();
+			uv2s.clear();
 			colors.clear();
 			indices.clear();
 			tangents.clear();
@@ -122,6 +124,8 @@ private:
 
 	struct Cache {
 		StdVector<Arrays> arrays_per_material;
+		StdVector<uint32_t> palette_lut;
+		StdVector<uint32_t> remapped_type_ids;
 	};
 
 	// Parameters

@@ -125,6 +125,16 @@ Variant VoxelToolBuffer::get_voxel_metadata(const Vector3i pos) const {
 	return _buffer->get_voxel_metadata(pos);
 }
 
+void VoxelToolBuffer::set_voxel_by_name(Vector3i pos, const String &block_name) {
+	ERR_FAIL_COND(_buffer.is_null());
+	_buffer->set_voxel_by_name(block_name, pos.x, pos.y, pos.z);
+}
+
+String VoxelToolBuffer::get_voxel_name(Vector3i pos) const {
+	ERR_FAIL_COND_V(_buffer.is_null(), String());
+	return _buffer->get_voxel_name(pos.x, pos.y, pos.z);
+}
+
 void VoxelToolBuffer::paste(Vector3i p_pos, const VoxelBuffer &src, uint8_t channels_mask) {
 	ERR_FAIL_COND(_buffer.is_null());
 

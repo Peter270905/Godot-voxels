@@ -141,6 +141,11 @@ public:
 		_buffer->set_voxel(value, pos.x, pos.y, pos.z, channel_index);
 	}
 
+	bool has_block_palette() const;
+	void set_voxel_by_name(const String &block_name, int x, int y, int z);
+	String get_voxel_name(int x, int y, int z) const;
+	PackedStringArray get_block_palette() const;
+
 	void copy_channel_from(Ref<VoxelBuffer> other, unsigned int channel);
 	void copy_channel_from_area(
 			Ref<VoxelBuffer> other,

@@ -30,6 +30,9 @@ public:
 	// Convenience method that returns the index of the added model
 	int add_model(Ref<VoxelBlockyModel> model);
 
+	// Registers or updates a model by string name (for chunk-palette blocks without fixed 8-bit IDs)
+	int register_named_model(const String &block_name, Ref<VoxelBlockyModel> model);
+
 	//-------------------------
 	// Internal use
 

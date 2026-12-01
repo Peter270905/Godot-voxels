@@ -311,6 +311,83 @@ bool VoxelData::try_set_voxel(uint64_t value, Vector3i pos, unsigned int channel
 	return true;
 }
 
+bool VoxelData::try_set_voxel_by_name(const StdString &block_name, Vector3i pos) {
+	if (!_bounds_in_voxels.contains(pos)) {
+		return false;
+	}
+	Lod &data_lod0 = _lods[0];
+	const Vector3i block_pos_lod0 = data_lod0.map.voxel_to_block(pos);
+
+	SpatialLock3D::Write swlock(data_lod0.spatial_lock, BoxBounds3i::from_position(block_pos_lod0));
+
+	std::shared_ptr<VoxelBuffer> voxels =
+			try_get_writable_voxel_buffer_assuming_spatial_lock(data_lod0, block_pos_lod0);
+	if (voxels == nullptr) {
+		return false;
+	}
+
+	const Vector3i rpos = data_lod0.map.to_local(pos);
+	voxels->set_voxel_by_name(block_name, rpos.x, rpos.y, rpos.z);
+	return true;
+}
+
+StdString VoxelData::get_voxel_name(Vector3i pos) const {
+	if (!_bounds_in_voxels.contains(pos)) {
+		return StdString();
+	}
+	const Lod &data_lod0 = _lods[0];
+	const Vector3i block_pos = data_lod0.map.voxel_to_block(pos);
+	bool generate = false;
+
+	data_lod0.spatial_lock.lock_read(BoxBounds3i::from_position(block_pos));
+	std::shared_ptr<VoxelBuffer> voxels = try_get_voxel_buffer_with_lock(data_lod0, block_pos, generate);
+	StdString name;
+	if (voxels != nullptr) {
+		const Vector3i rpos = data_lod0.map.to_local(pos);
+		name = voxels->get_voxel_name(rpos.x, rpos.y, rpos.z);
+	}
+	data_lod0.spatial_lock.unlock_read(BoxBounds3i::from_position(block_pos));
+	return name;
+}
+
+bool VoxelData::get_voxel_palette_entry(
+		Vector3i pos,
+		bool &out_has_palette,
+		StdString &out_name,
+		uint32_t &out_legacy_id
+) const {
+	out_has_palette = false;
+	out_name.clear();
+	out_legacy_id = 0;
+	if (!_bounds_in_voxels.contains(pos)) {
+		return false;
+	}
+	const Lod &data_lod0 = _lods[0];
+	const Vector3i block_pos = data_lod0.map.voxel_to_block(pos);
+	bool generate = false;
+
+	data_lod0.spatial_lock.lock_read(BoxBounds3i::from_position(block_pos));
+	std::shared_ptr<VoxelBuffer> voxels = try_get_voxel_buffer_with_lock(data_lod0, block_pos, generate);
+	bool found = false;
+	if (voxels != nullptr) {
+		found = true;
+		const Vector3i rpos = data_lod0.map.to_local(pos);
+		if (voxels->has_block_palette()) {
+			out_has_palette = true;
+			const uint64_t val = voxels->get_voxel(rpos, VoxelBuffer::CHANNEL_TYPE);
+			const StdVector<VoxelBuffer::PaletteEntry> &pal = voxels->get_block_palette();
+			if (val < pal.size()) {
+				out_name = pal[val].name;
+				out_legacy_id = pal[val].legacy_id;
+			}
+		} else {
+			out_legacy_id = static_cast<uint32_t>(voxels->get_voxel(rpos, VoxelBuffer::CHANNEL_TYPE));
+		}
+	}
+	data_lod0.spatial_lock.unlock_read(BoxBounds3i::from_position(block_pos));
+	return found;
+}
+
 float VoxelData::get_voxel_f(Vector3i pos, unsigned int channel_index) const {
 	VoxelSingleValue defval;
 	defval.f = constants::SDF_FAR_OUTSIDE;

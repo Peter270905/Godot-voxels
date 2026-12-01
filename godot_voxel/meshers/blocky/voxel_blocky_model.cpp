@@ -225,6 +225,52 @@ int VoxelBlockyModel::get_light_filter() const {
 	return _light_filter;
 }
 
+void VoxelBlockyModel::set_texture_layer(int layer) {
+	_texture_layer = layer;
+}
+
+int VoxelBlockyModel::get_texture_layer() const {
+	return _texture_layer;
+}
+
+void VoxelBlockyModel::set_pipe_group(const String &group) {
+	_pipe_group = group;
+}
+
+String VoxelBlockyModel::get_pipe_group() const {
+	return _pipe_group;
+}
+
+void VoxelBlockyModel::set_pipe_acceptor_group(const String &group) {
+	_pipe_acceptor_group = group;
+}
+
+String VoxelBlockyModel::get_pipe_acceptor_group() const {
+	return _pipe_acceptor_group;
+}
+
+void VoxelBlockyModel::set_pipe_radius(float radius) {
+	_pipe_radius = math::clamp(radius, 0.05f, 0.49f);
+}
+
+float VoxelBlockyModel::get_pipe_radius() const {
+	return _pipe_radius;
+}
+
+static uint32_t hash_pipe_group_fnv1a(const String &s) {
+	if (s.is_empty()) {
+		return 0;
+	}
+	const CharString utf8 = s.utf8();
+	const char *data = utf8.get_data();
+	uint32_t h = 2166136261u;
+	for (int i = 0; i < utf8.length(); ++i) {
+		h ^= static_cast<uint8_t>(data[i]);
+		h *= 16777619u;
+	}
+	return h == 0 ? 1u : h;
+}
+
 void VoxelBlockyModel::set_surface_count(unsigned int new_count) {
 	if (new_count != _surface_count) {
 		_surface_count = new_count;
@@ -256,6 +302,10 @@ void VoxelBlockyModel::bake(blocky::ModelBakingContext &ctx) const {
 	baked_data.lod_skirts = _lod_skirts;
 	baked_data.light_emission = _light_emission;
 	baked_data.light_filter = _light_filter;
+	baked_data.texture_layer = _texture_layer;
+	baked_data.pipe_group_hash = hash_pipe_group_fnv1a(_pipe_group);
+	baked_data.pipe_acceptor_hash = hash_pipe_group_fnv1a(_pipe_acceptor_group);
+	baked_data.pipe_radius = _pipe_radius;
 
 	blocky::BakedModel::Model &model = baked_data.model;
 
@@ -375,6 +425,10 @@ void VoxelBlockyModel::copy_base_properties_from(const VoxelBlockyModel &src) {
 	_collision_mask = src._collision_mask;
 	_light_emission = src._light_emission;
 	_light_filter = src._light_filter;
+	_texture_layer = src._texture_layer;
+	_pipe_group = src._pipe_group;
+	_pipe_acceptor_group = src._pipe_acceptor_group;
+	_pipe_radius = src._pipe_radius;
 }
 
 Ref<Mesh> VoxelBlockyModel::get_preview_mesh() const {
@@ -592,6 +646,28 @@ void VoxelBlockyModel::_b_rotate_90(Vector3i::Axis axis, bool clockwise) {
 	rotate_90(math::Axis(axis), clockwise);
 }
 
+TypedArray<VoxelBlockyModel> VoxelBlockyModel::_b_get_variants() const {
+	TypedArray<VoxelBlockyModel> array;
+	array.resize(_variants.size());
+	for (size_t i = 0; i < _variants.size(); ++i) {
+		array[i] = _variants[i];
+	}
+	return array;
+}
+
+void VoxelBlockyModel::_b_set_variants(TypedArray<VoxelBlockyModel> array) {
+	unsigned int count = array.size();
+	if (count > MAX_VARIANTS) {
+		ZN_PRINT_ERROR(format("Setting more than {} variants is not supported (received {}). Extra variants will be ignored.", MAX_VARIANTS, array.size()));
+		count = MAX_VARIANTS;
+	}
+	_variants.resize(count);
+	for (unsigned int i = 0; i < count; ++i) {
+		_variants[i] = array[i];
+	}
+	emit_changed();
+}
+
 // void ortho_simplify(Span<const Vector3f> vertices, Span<const int> indices, StdVector<int> &output) {
 // TODO Optimization: implement mesh simplification based on axis-aligned triangles.
 // It could be very effective on mesh collisions with the blocky mesher.
@@ -650,6 +726,18 @@ void VoxelBlockyModel::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_light_filter", "filter"), &VoxelBlockyModel::set_light_filter);
 	ClassDB::bind_method(D_METHOD("get_light_filter"), &VoxelBlockyModel::get_light_filter);
 
+	ClassDB::bind_method(D_METHOD("set_texture_layer", "layer"), &VoxelBlockyModel::set_texture_layer);
+	ClassDB::bind_method(D_METHOD("get_texture_layer"), &VoxelBlockyModel::get_texture_layer);
+	ClassDB::bind_method(D_METHOD("set_pipe_group", "group"), &VoxelBlockyModel::set_pipe_group);
+	ClassDB::bind_method(D_METHOD("get_pipe_group"), &VoxelBlockyModel::get_pipe_group);
+	ClassDB::bind_method(D_METHOD("set_pipe_acceptor_group", "group"), &VoxelBlockyModel::set_pipe_acceptor_group);
+	ClassDB::bind_method(D_METHOD("get_pipe_acceptor_group"), &VoxelBlockyModel::get_pipe_acceptor_group);
+	ClassDB::bind_method(D_METHOD("set_pipe_radius", "radius"), &VoxelBlockyModel::set_pipe_radius);
+	ClassDB::bind_method(D_METHOD("get_pipe_radius"), &VoxelBlockyModel::get_pipe_radius);
+
+	ClassDB::bind_method(D_METHOD("set_variants", "variants"), &VoxelBlockyModel::_b_set_variants);
+	ClassDB::bind_method(D_METHOD("get_variants"), &VoxelBlockyModel::_b_get_variants);
+
 	// TODO Update to StringName in Godot 4
 	ADD_PROPERTY(PropertyInfo(Variant::COLOR, "color"), "set_color", "get_color");
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "transparency_index"), "set_transparency_index", "get_transparency_index");
@@ -659,6 +747,11 @@ void VoxelBlockyModel::_bind_methods() {
 	ADD_GROUP("Light", "");
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "light_emission", PROPERTY_HINT_RANGE, "0,15,1"), "set_light_emission", "get_light_emission");
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "light_filter", PROPERTY_HINT_RANGE, "0,15,1"), "set_light_filter", "get_light_filter");
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "texture_layer"), "set_texture_layer", "get_texture_layer");
+	ADD_GROUP("Pipe connection", "pipe_");
+	ADD_PROPERTY(PropertyInfo(Variant::STRING, "pipe_group"), "set_pipe_group", "get_pipe_group");
+	ADD_PROPERTY(PropertyInfo(Variant::STRING, "pipe_acceptor_group"), "set_pipe_acceptor_group", "get_pipe_acceptor_group");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "pipe_radius", PROPERTY_HINT_RANGE, "0.05,0.49,0.01"), "set_pipe_radius", "get_pipe_radius");
 
 	// TODO This is not supposed to be 3D layers.
 	// But I used it anyways because `PROPERTY_HINT_FLAGS` is inadequate and Godot exposes no way to make custom layers.
@@ -668,6 +761,17 @@ void VoxelBlockyModel::_bind_methods() {
 	);
 
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "lod_skirts_enabled"), "set_lod_skirts_enabled", "get_lod_skirts_enabled");
+
+	ADD_PROPERTY(
+			PropertyInfo(
+					Variant::ARRAY,
+					"variants",
+					PROPERTY_HINT_ARRAY_TYPE,
+					MAKE_RESOURCE_TYPE_HINT(VoxelBlockyModel::get_class_static())
+			),
+			"set_variants",
+			"get_variants"
+	);
 
 	ADD_GROUP("Box collision", "");
 

@@ -393,6 +393,23 @@ void generate_shadow_occluders(
 			);
 			break;
 
+		case VoxelBuffer::DEPTH_32_BIT:
+			classify_chunk_occlusion_from_voxels(
+					id_buffer_raw.reinterpret_cast_to<const uint32_t>(),
+					baked_data,
+					block_size,
+					min,
+					max,
+					enabled_mask,
+					positive_x,
+					positive_y,
+					positive_z,
+					negative_x,
+					negative_y,
+					negative_z
+			);
+			break;
+
 		default:
 			ERR_PRINT("Unsupported voxel depth");
 			return;

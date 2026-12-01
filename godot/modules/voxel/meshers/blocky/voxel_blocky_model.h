@@ -100,6 +100,18 @@ public:
 	void set_light_filter(int filter);
 	int get_light_filter() const;
 
+	void set_texture_layer(int layer);
+	int get_texture_layer() const;
+
+	void set_pipe_group(const String &group);
+	String get_pipe_group() const;
+
+	void set_pipe_acceptor_group(const String &group);
+	String get_pipe_acceptor_group() const;
+
+	void set_pipe_radius(float radius);
+	float get_pipe_radius() const;
+
 	//------------------------------------------
 	// Properties for internal usage only
 
@@ -201,6 +213,11 @@ private:
 
 	uint8_t _light_emission = 0;
 	uint8_t _light_filter = 15;
+
+	int32_t _texture_layer = -1;
+	String _pipe_group;
+	String _pipe_acceptor_group;
+	float _pipe_radius = 0.18f;
 
 	Color _color;
 

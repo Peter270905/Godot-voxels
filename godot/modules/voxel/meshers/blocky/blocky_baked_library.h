@@ -12,16 +12,14 @@
 #include "../../util/math/vector2f.h"
 #include "../../util/math/vector3f.h"
 #include "../../util/math/vector3i.h"
+#include "../../util/string/std_string.h"
 
 // This is data directly consumed by the blocky mesher.
 
 namespace zylann::voxel::blocky {
 
-// Limit based on maximum supported by VoxelMesherBlocky.
-// Supporting more requires to double the size of voxels (32-bit), but it's a suspicious situation. Minecraft block
-// states don't even reach a quarter of that limit. Needing more sounds like it's not the
-// right approach.
-static constexpr unsigned int MAX_MODELS = 65536;
+// Raised limit for dynamic/named palette models (no empty padding slots allocated unless explicitly present).
+static constexpr unsigned int MAX_MODELS = 1048576;
 // Limit related to how we index baked fluids
 static constexpr unsigned int MAX_FLUIDS = 256;
 
@@ -137,6 +135,11 @@ struct BakedModel {
 	uint8_t light_emission = 0;
 	uint8_t light_filter = 15;
 
+	int32_t texture_layer = -1;
+	uint32_t pipe_group_hash = 0;
+	uint32_t pipe_acceptor_hash = 0;
+	float pipe_radius = 0.18f;
+
 	bool has_variants = false;
 	FixedArray<uint32_t, 16> variant_baked_indices;
 
@@ -151,6 +154,10 @@ struct BakedModel {
 		empty = true;
 		light_emission = 0;
 		light_filter = 1;
+		texture_layer = -1;
+		pipe_group_hash = 0;
+		pipe_acceptor_hash = 0;
+		pipe_radius = 0.18f;
 		has_variants = false;
 		for (uint32_t &idx : variant_baked_indices) {
 			idx = UINT32_MAX;
@@ -194,6 +201,7 @@ struct BakedLibrary {
 	StdVector<BakedModel> models;
 	StdVector<BakedModel> extra_variant_models;
 	StdVector<BakedFluid> fluids;
+	StdUnorderedMap<StdString, uint32_t> model_index_by_name;
 
 	// struct VariantInfo {
 	// 	uint16_t type_index;

@@ -39,11 +39,138 @@ StdVector<int> &get_tls_index_offsets() {
 	return tls_index_offsets;
 }
 
+inline void append_uv2_for_vertices(
+		VoxelMesherBlocky::Arrays &arrays,
+		const unsigned int pre_vertex_count,
+		const unsigned int added_vertex_count,
+		const int32_t texture_layer
+) {
+	if (texture_layer < 0 && arrays.uv2s.empty()) {
+		return;
+	}
+	if (arrays.uv2s.size() < pre_vertex_count) {
+		arrays.uv2s.resize(pre_vertex_count, Vector2f(-1.0f, 0.0f));
+	}
+	arrays.uv2s.resize(pre_vertex_count + added_vertex_count, Vector2f(static_cast<float>(texture_layer), 0.0f));
+}
+
+void emit_pipe_arm(
+		VoxelMesherBlocky::Arrays &arrays,
+		int &index_offset,
+		VoxelMesher::Output::CollisionSurface *collision_surface,
+		int &collision_index_offset,
+		const Vector3f pos,
+		const unsigned int side,
+		const float radius,
+		const Color arm_color,
+		const int32_t texture_layer,
+		const bool collision_enabled,
+		const bool emit_tangents
+) {
+	const float c0 = 0.5f - radius;
+	const float c1 = 0.5f + radius;
+	Vector3f bmin(c0, c0, c0);
+	Vector3f bmax(c1, c1, c1);
+
+	switch (side) {
+		case Cube::SIDE_POSITIVE_X:
+			bmin.x = c1;
+			bmax.x = 1.0f;
+			break;
+		case Cube::SIDE_NEGATIVE_X:
+			bmin.x = 0.0f;
+			bmax.x = c0;
+			break;
+		case Cube::SIDE_NEGATIVE_Y:
+			bmin.y = 0.0f;
+			bmax.y = c0;
+			break;
+		case Cube::SIDE_POSITIVE_Y:
+			bmin.y = c1;
+			bmax.y = 1.0f;
+			break;
+		case Cube::SIDE_NEGATIVE_Z:
+			bmin.z = 0.0f;
+			bmax.z = c0;
+			break;
+		case Cube::SIDE_POSITIVE_Z:
+			bmin.z = c1;
+			bmax.z = 1.0f;
+			break;
+		default:
+			return;
+	}
+
+	const Vector3f bsize = bmax - bmin;
+	const unsigned int opp_side = Cube::g_opposite_side[side];
+	static const Vector2f quad_uvs[4] = {
+		Vector2f(0.0f, 1.0f),
+		Vector2f(1.0f, 1.0f),
+		Vector2f(1.0f, 0.0f),
+		Vector2f(0.0f, 0.0f),
+	};
+
+	for (unsigned int face = 0; face < Cube::SIDE_COUNT; ++face) {
+		if (face == side || face == opp_side) {
+			continue;
+		}
+		const unsigned int pre_verts = arrays.positions.size();
+		const Vector3f normal = to_vec3f(Cube::g_side_normals[face]);
+
+		for (unsigned int j = 0; j < 4; ++j) {
+			const Vector3f corner = Cube::g_corner_position[Cube::g_side_corners[face][j]];
+			const Vector3f lp(
+					bmin.x + bsize.x * corner.x,
+					bmin.y + bsize.y * corner.y,
+					bmin.z + bsize.z * corner.z
+			);
+			arrays.positions.push_back(pos + lp);
+			arrays.normals.push_back(normal);
+			arrays.uvs.push_back(quad_uvs[j]);
+			arrays.colors.push_back(arm_color);
+		}
+		if (emit_tangents || !arrays.tangents.empty()) {
+			if (arrays.tangents.size() < pre_verts * 4) {
+				arrays.tangents.resize(pre_verts * 4, 0.0f);
+			}
+			for (unsigned int j = 0; j < 4; ++j) {
+				arrays.tangents.push_back(Cube::g_side_tangents[face][0]);
+				arrays.tangents.push_back(Cube::g_side_tangents[face][1]);
+				arrays.tangents.push_back(Cube::g_side_tangents[face][2]);
+				arrays.tangents.push_back(Cube::g_side_tangents[face][3]);
+			}
+		}
+		for (unsigned int k = 0; k < 6; ++k) {
+			arrays.indices.push_back(index_offset + Cube::g_side_quad_triangles[face][k]);
+		}
+		append_uv2_for_vertices(arrays, pre_verts, 4, texture_layer);
+		index_offset += 4;
+
+		if (collision_surface != nullptr && collision_enabled) {
+			for (unsigned int j = 0; j < 4; ++j) {
+				const Vector3f corner = Cube::g_corner_position[Cube::g_side_corners[face][j]];
+				const Vector3f lp(
+						bmin.x + bsize.x * corner.x,
+						bmin.y + bsize.y * corner.y,
+						bmin.z + bsize.z * corner.z
+				);
+				collision_surface->positions.push_back(pos + lp);
+			}
+			for (unsigned int k = 0; k < 6; ++k) {
+				collision_surface->indices.push_back(collision_index_offset + Cube::g_side_quad_triangles[face][k]);
+			}
+			collision_index_offset += 4;
+		}
+	}
+}
+
 template <typename Type_T>
 void generate_mesh(
 		StdVector<VoxelMesherBlocky::Arrays> &out_arrays_per_material,
 		VoxelMesher::Output::CollisionSurface *collision_surface,
 		const Span<const Type_T> type_buffer,
+		const Span<const uint8_t> variant_buffer,
+		const uint8_t uniform_variant,
 		const Span<const uint8_t> light_buffer,
 		const uint8_t uniform_light,
 		const bool has_light_data,
@@ -77,6 +204,13 @@ void generate_mesh(
 			return light_buffer[idx];
 		}
 		return uniform_light;
+	};
+
+	auto get_variant_at = [&](int idx) -> uint8_t {
+		if (variant_buffer.size() > 0) {
+			return variant_buffer[idx];
+		}
+		return uniform_variant;
 	};
 
 	// Data must be padded, hence the off-by-one
@@ -159,7 +293,7 @@ void generate_mesh(
 					continue;
 				}
 
-				const BakedModel &voxel = library.models[voxel_id];
+				const BakedModel &voxel = library.get_model(voxel_id, get_variant_at(voxel_index));
 				const BakedModel::Model &model = voxel.model;
 
 				// Calculate visibility of sides
@@ -170,11 +304,12 @@ void generate_mesh(
 						continue;
 					}
 
-					const uint32_t neighbor_voxel_id = type_buffer[voxel_index + side_neighbor_lut[side]];
+					const int neighbor_idx = voxel_index + side_neighbor_lut[side];
+					const uint32_t neighbor_voxel_id = type_buffer[neighbor_idx];
 
 					// Invalid voxels are treated like air
 					if (neighbor_voxel_id < library.models.size()) {
-						const BakedModel &other_vt = library.models[neighbor_voxel_id];
+						const BakedModel &other_vt = library.get_model(neighbor_voxel_id, get_variant_at(neighbor_idx));
 						if (!is_face_visible_regardless_of_shape(voxel, other_vt)) {
 							// Visibility depends on the shape
 							if (!is_face_visible_according_to_shape(library, voxel, other_vt, side)) {
@@ -236,7 +371,7 @@ void generate_mesh(
 
 						// Invalid voxels are treated like air
 						if (neighbor_voxel_id < library.models.size()) {
-							const BakedModel &other_vt = library.models[neighbor_voxel_id];
+							const BakedModel &other_vt = library.get_model(neighbor_voxel_id, get_variant_at(neighbor_voxel_index));
 
 							const StdUnorderedMap<uint32_t, FixedArray<BakedModel::SideSurface, MAX_SURFACES>>
 									&cutout_side_surfaces_by_neighbor_shape = model.cutout_side_surfaces[side];
@@ -370,6 +505,7 @@ void generate_mesh(
 						const StdVector<float> &side_tangents = side_surface.tangents;
 
 						// Append vertices of the faces in one go, don't use push_back
+						const unsigned int pre_side_vertices = arrays.positions.size();
 
 						{
 							const int append_index = arrays.positions.size();
@@ -495,6 +631,7 @@ void generate_mesh(
 							collision_surface_index_offset += vertex_count;
 						}
 
+						append_uv2_for_vertices(arrays, pre_side_vertices, vertex_count, voxel.texture_layer);
 						index_offset += vertex_count;
 					}
 				}
@@ -508,6 +645,7 @@ void generate_mesh(
 					// TODO Get rid of push_backs
 
 					VoxelMesherBlocky::Arrays &arrays = out_arrays_per_material[surface.material_id];
+					const unsigned int pre_inside_vertices = arrays.positions.size();
 
 					ZN_ASSERT(surface.material_id < index_offsets.size());
 					int &index_offset = index_offsets[surface.material_id];
@@ -567,7 +705,52 @@ void generate_mesh(
 						collision_surface_index_offset += vertex_count;
 					}
 
+					append_uv2_for_vertices(arrays, pre_inside_vertices, vertex_count, voxel.texture_layer);
 					index_offset += vertex_count;
+				}
+
+				// Pipe / connected meshing: emit arms toward neighbors of same pipe_group or acceptors
+				if (voxel.pipe_group_hash != 0 && model_surface_count > 0) {
+					const BakedModel::Surface &pipe_surface = model_surfaces[0];
+					VoxelMesherBlocky::Arrays &pipe_arrays = out_arrays_per_material[pipe_surface.material_id];
+					int &pipe_index_offset = index_offsets[pipe_surface.material_id];
+					const Vector3f ppos(x - 1, y - 1, z - 1);
+
+					Color arm_color = modulate_color;
+					if (has_light_data) {
+						const uint8_t self_light = get_light_at(voxel_index);
+						float sun = VoxelLight::to_float(VoxelLight::get_sun(self_light));
+						float block = VoxelLight::to_float(VoxelLight::get_block(self_light));
+						if (voxel.light_emission > 0) {
+							block = math::max(block, VoxelLight::to_float(voxel.light_emission));
+						}
+						arm_color = Color(sun, block, 1.0f, 1.0f) * modulate_color;
+					}
+
+					for (unsigned int side = 0; side < Cube::SIDE_COUNT; ++side) {
+						const int neighbor_idx = voxel_index + side_neighbor_lut[side];
+						const uint32_t neighbor_voxel_id = type_buffer[neighbor_idx];
+						if (neighbor_voxel_id == AIR_ID || !library.has_model(neighbor_voxel_id)) {
+							continue;
+						}
+						const BakedModel &other_vt = library.get_model(neighbor_voxel_id, get_variant_at(neighbor_idx));
+						if (other_vt.pipe_group_hash == voxel.pipe_group_hash ||
+							other_vt.pipe_acceptor_hash == voxel.pipe_group_hash) {
+							emit_pipe_arm(
+									pipe_arrays,
+									pipe_index_offset,
+									collision_surface,
+									collision_surface_index_offset,
+									ppos,
+									side,
+									voxel.pipe_radius,
+									arm_color,
+									voxel.texture_layer,
+									pipe_surface.collision_enabled,
+									!pipe_surface.tangents.empty()
+							);
+						}
+					}
 				}
 			}
 		}
@@ -736,6 +919,7 @@ void VoxelMesherBlocky::build(VoxelMesher::Output &output, const VoxelMesher::In
 
 	const Vector3i block_size = voxels.get_size();
 	const VoxelBuffer::Depth channel_depth = voxels.get_channel_depth(channel);
+	const bool uses_palette = voxels.has_block_palette();
 
 	VoxelMesher::Output::CollisionSurface *collision_surface = nullptr;
 	if (input.collision_hint) {
@@ -757,56 +941,124 @@ void VoxelMesherBlocky::build(VoxelMesher::Output &output, const VoxelMesher::In
 		const blocky::TintSampler tint_sampler =
 				blocky::TintSampler::create(voxels, static_cast<blocky::TintSampler::Mode>(params.tint_mode));
 
+		Span<const uint8_t> variant_channel;
+		if (voxels.get_channel_depth(VoxelBuffer::CHANNEL_VARIANT) == VoxelBuffer::DEPTH_8_BIT) {
+			voxels.get_channel_as_bytes_read_only(VoxelBuffer::CHANNEL_VARIANT, variant_channel);
+		}
+		const uint8_t uniform_variant = static_cast<uint8_t>(voxels.get_voxel(0, 0, 0, VoxelBuffer::CHANNEL_VARIANT));
+
 		Span<const uint8_t> light_channel;
 		const bool has_light_channel = voxels.get_channel_as_bytes_read_only(VoxelBuffer::CHANNEL_LIGHT, light_channel);
 		const uint8_t uniform_light = static_cast<uint8_t>(voxels.get_voxel(0, 0, 0, VoxelBuffer::CHANNEL_LIGHT));
 		const bool has_light_data = params.bake_light;
 
-		switch (channel_depth) {
-			case VoxelBuffer::DEPTH_8_BIT:
-				blocky::generate_mesh(
-						arrays_per_material,
-						collision_surface,
-						raw_channel,
-						light_channel,
-						uniform_light,
-						has_light_data,
-						block_size,
-						library_baked_data,
-						params.bake_occlusion,
-						baked_occlusion_darkness,
-						tint_sampler
-				);
-				if (input.lod_index > 0) {
-					blocky::append_skirts(
-							raw_channel, block_size, arrays_per_material, library_baked_data, tint_sampler
-					);
+		if (uses_palette) {
+			const StdVector<VoxelBuffer::PaletteEntry> &pal = voxels.get_block_palette();
+			cache.palette_lut.resize(pal.size());
+			cache.palette_lut[0] = blocky::AIR_ID;
+			for (size_t i = 1; i < pal.size(); ++i) {
+				const VoxelBuffer::PaletteEntry &entry = pal[i];
+				if (entry.name.empty()) {
+					cache.palette_lut[i] = entry.legacy_id;
+				} else {
+					auto it = library_baked_data.model_index_by_name.find(entry.name);
+					cache.palette_lut[i] = (it != library_baked_data.model_index_by_name.end()) ? it->second : blocky::AIR_ID;
 				}
-				break;
+			}
 
-			case VoxelBuffer::DEPTH_16_BIT: {
+			const size_t lut_size = cache.palette_lut.size();
+			if (channel_depth == VoxelBuffer::DEPTH_8_BIT) {
+				const size_t volume = raw_channel.size();
+				cache.remapped_type_ids.resize(volume);
+				for (size_t i = 0; i < volume; ++i) {
+					const uint8_t lid = raw_channel[i];
+					cache.remapped_type_ids[i] = (lid < lut_size) ? cache.palette_lut[lid] : blocky::AIR_ID;
+				}
+			} else if (channel_depth == VoxelBuffer::DEPTH_16_BIT) {
 				Span<const uint16_t> model_ids = raw_channel.reinterpret_cast_to<const uint16_t>();
-				blocky::generate_mesh(
-						arrays_per_material,
-						collision_surface,
-						model_ids,
-						light_channel,
-						uniform_light,
-						has_light_data,
-						block_size,
-						library_baked_data,
-						params.bake_occlusion,
-						baked_occlusion_darkness,
-						tint_sampler
-				);
-				if (input.lod_index > 0) {
-					blocky::append_skirts(model_ids, block_size, arrays_per_material, library_baked_data, tint_sampler);
+				const size_t volume = model_ids.size();
+				cache.remapped_type_ids.resize(volume);
+				for (size_t i = 0; i < volume; ++i) {
+					const uint16_t lid = model_ids[i];
+					cache.remapped_type_ids[i] = (lid < lut_size) ? cache.palette_lut[lid] : blocky::AIR_ID;
 				}
-			} break;
-
-			default:
-				ERR_PRINT("Unsupported voxel depth");
+			} else {
+				ERR_PRINT("Unsupported voxel depth for block palette");
 				return;
+			}
+
+			Span<const uint32_t> resolved_ids = to_span_const(cache.remapped_type_ids);
+			blocky::generate_mesh(
+					arrays_per_material,
+					collision_surface,
+					resolved_ids,
+					variant_channel,
+					uniform_variant,
+					light_channel,
+					uniform_light,
+					has_light_data,
+					block_size,
+					library_baked_data,
+					params.bake_occlusion,
+					baked_occlusion_darkness,
+					tint_sampler
+			);
+			if (input.lod_index > 0) {
+				blocky::append_skirts(
+						resolved_ids, block_size, arrays_per_material, library_baked_data, tint_sampler
+				);
+			}
+		} else {
+			switch (channel_depth) {
+				case VoxelBuffer::DEPTH_8_BIT:
+					blocky::generate_mesh(
+							arrays_per_material,
+							collision_surface,
+							raw_channel,
+							variant_channel,
+							uniform_variant,
+							light_channel,
+							uniform_light,
+							has_light_data,
+							block_size,
+							library_baked_data,
+							params.bake_occlusion,
+							baked_occlusion_darkness,
+							tint_sampler
+					);
+					if (input.lod_index > 0) {
+						blocky::append_skirts(
+								raw_channel, block_size, arrays_per_material, library_baked_data, tint_sampler
+						);
+					}
+					break;
+
+				case VoxelBuffer::DEPTH_16_BIT: {
+					Span<const uint16_t> model_ids = raw_channel.reinterpret_cast_to<const uint16_t>();
+					blocky::generate_mesh(
+							arrays_per_material,
+							collision_surface,
+							model_ids,
+							variant_channel,
+							uniform_variant,
+							light_channel,
+							uniform_light,
+							has_light_data,
+							block_size,
+							library_baked_data,
+							params.bake_occlusion,
+							baked_occlusion_darkness,
+							tint_sampler
+					);
+					if (input.lod_index > 0) {
+						blocky::append_skirts(model_ids, block_size, arrays_per_material, library_baked_data, tint_sampler);
+					}
+				} break;
+
+				default:
+					ERR_PRINT("Unsupported voxel depth");
+					return;
+			}
 		}
 	}
 
@@ -854,7 +1106,13 @@ void VoxelMesherBlocky::build(VoxelMesher::Output &output, const VoxelMesher::In
 				mesh_arrays[Mesh::ARRAY_COLOR] = colors;
 				mesh_arrays[Mesh::ARRAY_INDEX] = indices;
 
-				if (arrays.tangents.size() > 0) {
+				if (!arrays.uv2s.empty() && arrays.uv2s.size() == arrays.positions.size()) {
+					PackedVector2Array uv2s;
+					copy_to(uv2s, to_span_const(arrays.uv2s));
+					mesh_arrays[Mesh::ARRAY_TEX_UV2] = uv2s;
+				}
+
+				if (arrays.tangents.size() > 0 && arrays.tangents.size() == arrays.positions.size() * 4) {
 					PackedFloat32Array tangents;
 					copy_to(tangents, to_span_const(arrays.tangents));
 					mesh_arrays[Mesh::ARRAY_TANGENT] = tangents;
@@ -879,10 +1137,19 @@ void VoxelMesherBlocky::build(VoxelMesher::Output &output, const VoxelMesher::In
 		RWLockRead lock(params.library->get_baked_data_rw_lock());
 		const blocky::BakedLibrary &library_baked_data = params.library->get_baked_data();
 
+		const Span<const uint8_t> occ_raw = uses_palette
+				? Span<const uint8_t>(
+						  reinterpret_cast<const uint8_t *>(cache.remapped_type_ids.data()),
+						  0,
+						  cache.remapped_type_ids.size() * sizeof(uint32_t)
+				  )
+				: raw_channel;
+		const VoxelBuffer::Depth occ_depth = uses_palette ? VoxelBuffer::DEPTH_32_BIT : channel_depth;
+
 		blocky::generate_shadow_occluders(
 				occluder_arrays,
-				raw_channel,
-				channel_depth,
+				occ_raw,
+				occ_depth,
 				block_size,
 				library_baked_data,
 				params.shadow_occluders_mask
@@ -939,7 +1206,7 @@ void VoxelMesherBlocky::build(VoxelMesher::Output &output, const VoxelMesher::In
 // }
 
 int VoxelMesherBlocky::get_used_channels_mask() const {
-	int mask = (1 << VoxelBuffer::CHANNEL_TYPE);
+	int mask = (1 << VoxelBuffer::CHANNEL_TYPE) | (1 << VoxelBuffer::CHANNEL_VARIANT);
 	if (get_light_enabled()) {
 		mask |= (1 << VoxelBuffer::CHANNEL_LIGHT);
 	}

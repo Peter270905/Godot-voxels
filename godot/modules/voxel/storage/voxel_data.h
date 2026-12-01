@@ -3,6 +3,7 @@
 
 #include "../generators/voxel_generator.h"
 #include "../streams/voxel_stream.h"
+#include "../util/string/std_string.h"
 #include "../util/thread/mutex.h"
 #include "../util/thread/spatial_lock_3d.h"
 #include "voxel_data_map.h"
@@ -108,6 +109,9 @@ public:
 
 	VoxelSingleValue get_voxel(Vector3i pos, unsigned int channel_index, VoxelSingleValue defval) const;
 	bool try_set_voxel(uint64_t value, Vector3i pos, unsigned int channel_index);
+	bool try_set_voxel_by_name(const StdString &block_name, Vector3i pos);
+	StdString get_voxel_name(Vector3i pos) const;
+	bool get_voxel_palette_entry(Vector3i pos, bool &out_has_palette, StdString &out_name, uint32_t &out_legacy_id) const;
 
 	float get_voxel_f(Vector3i pos, unsigned int channel_index) const;
 	bool try_set_voxel_f(const real_t value, const Vector3i pos, const unsigned int channel_index);

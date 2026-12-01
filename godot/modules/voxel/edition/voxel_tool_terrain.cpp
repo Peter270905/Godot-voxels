@@ -9,6 +9,7 @@
 #include "../util/godot/classes/ref_counted.h"
 #include "../util/godot/core/array.h"
 #include "../util/godot/core/packed_arrays.h"
+#include "../util/godot/core/string.h"
 #include "../util/math/conv.h"
 #include "raycast.h"
 
@@ -28,6 +29,15 @@ public:
 	uint16_t get_type(Vector3i pos) override {
 		if (_terrain == nullptr) {
 			return 0;
+		}
+		if (_library != nullptr) {
+			const StdString name = _terrain->get_storage().get_voxel_name(pos);
+			if (!name.empty()) {
+				auto it = _library->model_index_by_name.find(name);
+				if (it != _library->model_index_by_name.end()) {
+					return static_cast<uint16_t>(it->second);
+				}
+			}
 		}
 		VoxelSingleValue defval;
 		defval.i = 0;
@@ -309,6 +319,29 @@ void VoxelToolTerrain::do_hemisphere(Vector3 center, float radius, Vector3 flat_
 
 uint64_t VoxelToolTerrain::_get_voxel(Vector3i pos) const {
 	ERR_FAIL_COND_V(_terrain == nullptr, 0);
+	if (_channel == VoxelBuffer::CHANNEL_TYPE) {
+		bool has_pal = false;
+		StdString name;
+		uint32_t legacy_id = 0;
+		if (_terrain->get_storage().get_voxel_palette_entry(pos, has_pal, name, legacy_id) && has_pal) {
+			if (name.empty()) {
+				return legacy_id;
+			}
+			Ref<VoxelMesherBlocky> blocky_mesher = _terrain->get_mesher();
+			if (blocky_mesher.is_valid()) {
+				Ref<VoxelBlockyLibraryBase> library = blocky_mesher->get_library();
+				if (library.is_valid()) {
+					RWLockRead lock(library->get_baked_data_rw_lock());
+					const blocky::BakedLibrary &baked_lib = library->get_baked_data();
+					auto it = baked_lib.model_index_by_name.find(name);
+					if (it != baked_lib.model_index_by_name.end()) {
+						return it->second;
+					}
+				}
+			}
+			return 0;
+		}
+	}
 	VoxelSingleValue defval;
 	defval.i = 0;
 	return _terrain->get_storage().get_voxel(pos, _channel, defval).i;
@@ -387,6 +420,69 @@ void VoxelToolTerrain::set_voxel(Vector3i pos, uint64_t v) {
 		edit_box = Box3i::get_bounding_box(box, accessor.get_dirty_box());
 	}
 	_post_edit(edit_box);
+}
+
+void VoxelToolTerrain::set_voxel_by_name(Vector3i pos, const String &block_name) {
+	ERR_FAIL_COND(_terrain == nullptr);
+	const Box3i box(pos, Vector3i(1, 1, 1));
+	if (!is_area_editable(box)) {
+		ZN_PRINT_WARNING("Area not editable");
+		return;
+	}
+
+	const StdString name_std = to_std_string(block_name);
+	const StdString old_name = _terrain->get_storage().get_voxel_name(pos);
+	const uint64_t old_raw = _terrain->get_storage().get_voxel(pos, VoxelBuffer::CHANNEL_TYPE, VoxelSingleValue{ 0 }).i;
+
+	_terrain->get_storage().try_set_voxel_by_name(name_std, pos);
+
+	if (_auto_light_enabled) {
+		Ref<VoxelMesherBlocky> blocky_mesher = _terrain->get_mesher();
+		if (blocky_mesher.is_valid() && blocky_mesher->get_light_enabled()) {
+			Ref<VoxelBlockyLibraryBase> library = blocky_mesher->get_library();
+			if (library.is_valid()) {
+				RWLockRead lock(library->get_baked_data_rw_lock());
+				const blocky::BakedLibrary &baked_lib = library->get_baked_data();
+
+				uint32_t old_lib_id = static_cast<uint32_t>(old_raw);
+				if (!old_name.empty()) {
+					auto it_old = baked_lib.model_index_by_name.find(old_name);
+					if (it_old != baked_lib.model_index_by_name.end()) {
+						old_lib_id = it_old->second;
+					}
+				}
+				uint32_t new_lib_id = 0;
+				if (!name_std.empty()) {
+					auto it_new = baked_lib.model_index_by_name.find(name_std);
+					if (it_new != baked_lib.model_index_by_name.end()) {
+						new_lib_id = it_new->second;
+					}
+				}
+
+				if (old_lib_id != new_lib_id) {
+					VoxelTerrainLightAccessor accessor(_terrain, &baked_lib);
+					VoxelLightEngine engine;
+					if (old_lib_id != 0) {
+						engine.on_block_removed(accessor, pos, static_cast<uint16_t>(old_lib_id));
+					}
+					if (new_lib_id != 0) {
+						engine.on_block_placed(accessor, pos, static_cast<uint16_t>(new_lib_id));
+					}
+					if (accessor.has_dirty()) {
+						_post_edit(Box3i::get_bounding_box(box, accessor.get_dirty_box()));
+						return;
+					}
+				}
+			}
+		}
+	}
+
+	_post_edit(box);
+}
+
+String VoxelToolTerrain::get_voxel_name(Vector3i pos) const {
+	ERR_FAIL_COND_V(_terrain == nullptr, String());
+	return to_godot(_terrain->get_storage().get_voxel_name(pos));
 }
 
 void VoxelToolTerrain::do_point(Vector3i pos) {

@@ -144,6 +144,18 @@ void VoxelTool::set_voxel_f(Vector3i pos, float v) {
 	_post_edit(box);
 }
 
+void VoxelTool::set_voxel_by_name(Vector3i pos, const String &block_name) {
+	if (block_name.is_empty()) {
+		set_voxel(pos, 0);
+	} else {
+		ERR_PRINT("set_voxel_by_name is not implemented for this VoxelTool");
+	}
+}
+
+String VoxelTool::get_voxel_name(Vector3i pos) const {
+	return String();
+}
+
 void VoxelTool::do_point(Vector3i pos) {
 	Box3i box(pos, Vector3i(1, 1, 1));
 	if (!is_area_editable(box)) {
@@ -761,6 +773,8 @@ void VoxelTool::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_voxel_f", "pos"), &VoxelTool::_b_get_voxel_f);
 	ClassDB::bind_method(D_METHOD("set_voxel", "pos", "v"), &VoxelTool::_b_set_voxel);
 	ClassDB::bind_method(D_METHOD("set_voxel_f", "pos", "v"), &VoxelTool::_b_set_voxel_f);
+	ClassDB::bind_method(D_METHOD("set_voxel_by_name", "pos", "block_name"), &VoxelTool::set_voxel_by_name);
+	ClassDB::bind_method(D_METHOD("get_voxel_name", "pos"), &VoxelTool::get_voxel_name);
 	ClassDB::bind_method(D_METHOD("update_light", "pos"), &VoxelTool::update_light);
 	ClassDB::bind_method(D_METHOD("set_auto_light_enabled", "enabled"), &VoxelTool::set_auto_light_enabled);
 	ClassDB::bind_method(D_METHOD("is_auto_light_enabled"), &VoxelTool::is_auto_light_enabled);

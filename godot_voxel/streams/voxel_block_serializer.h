@@ -19,8 +19,10 @@ class VoxelBuffer;
 
 namespace BlockSerializer {
 
-// Latest version, used when serializing
-static const uint8_t BLOCK_FORMAT_VERSION = 4;
+// Legacy format without per-chunk block palette
+static const uint8_t BLOCK_FORMAT_VERSION_LEGACY_NO_PALETTE = 4;
+// Latest version, used when serializing chunks with a block palette
+static const uint8_t BLOCK_FORMAT_VERSION = 5;
 
 struct SerializeResult {
 	// The lifetime of the pointed object is only valid in the calling thread,

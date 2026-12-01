@@ -76,6 +76,8 @@ public:
 	void for_each_voxel_metadata_in_area(AABB voxel_area, const Callable &callback);
 
 	void set_voxel(Vector3i pos, uint64_t v) override;
+	void set_voxel_by_name(Vector3i pos, const String &block_name) override;
+	String get_voxel_name(Vector3i pos) const override;
 	void do_point(Vector3i pos) override;
 	void update_light(Vector3i pos) override;
 

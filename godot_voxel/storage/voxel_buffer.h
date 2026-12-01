@@ -4,8 +4,10 @@
 #include "../util/containers/fixed_array.h"
 #include "../util/containers/flat_map.h"
 #include "../util/containers/small_vector.h"
+#include "../util/containers/std_vector.h"
 #include "../util/math/box3i.h"
 #include "../util/math/ortho_basis.h"
+#include "../util/string/std_string.h"
 #include "funcs.h"
 #include "metadata/voxel_metadata.h"
 
@@ -46,6 +48,7 @@ public:
 		CHANNEL_DATA5,
 		CHANNEL_LIGHT = CHANNEL_DATA5,
 		CHANNEL_DATA6,
+		CHANNEL_VARIANT = CHANNEL_DATA6,
 		CHANNEL_DATA7,
 		// Arbitrary value, 8 should be enough. Tweak for your needs.
 		MAX_CHANNELS
@@ -604,6 +607,30 @@ public:
 		return _voxel_metadata;
 	}
 
+	// Per-chunk block palette (maps local CHANNEL_TYPE voxel values to block names or legacy IDs)
+	struct PaletteEntry {
+		StdString name;
+		uint32_t legacy_id = 0;
+
+		inline bool operator==(const PaletteEntry &other) const {
+			return legacy_id == other.legacy_id && name == other.name;
+		}
+	};
+
+	inline bool has_block_palette() const {
+		return _has_block_palette;
+	}
+	inline const StdVector<PaletteEntry> &get_block_palette() const {
+		return _block_palette;
+	}
+	void clear_block_palette();
+	void ensure_block_palette();
+	uint16_t get_or_allocate_palette_entry(const PaletteEntry &entry);
+	void set_voxel_by_name(const StdString &block_name, int x, int y, int z);
+	StdString get_voxel_name(int x, int y, int z) const;
+	void set_palette_from_deserializer(StdVector<PaletteEntry> &&entries);
+	bool upgrade_channel_8_to_16(unsigned int channel_index);
+
 #ifdef VOXEL_TESTS
 	void check_voxel_metadata_integrity() const;
 #endif
@@ -617,6 +644,12 @@ private:
 	static void delete_channel(Channel &channel, Allocator allocator);
 	static void clear_channel(Channel &channel, uint64_t clear_value, Allocator allocator);
 	static bool is_uniform(const Channel &channel);
+	void copy_palette_type_region_from(
+			const VoxelBuffer &other,
+			Vector3i src_min,
+			Vector3i src_max,
+			Vector3i dst_min
+	);
 
 private:
 	// Each channel can store arbitrary data.
@@ -634,6 +667,10 @@ private:
 	VoxelMetadata _block_metadata;
 	// This metadata is expected to be sparse, with low amount of items.
 	FlatMapMoveOnly<Vector3i, VoxelMetadata> _voxel_metadata;
+
+	// Optional per-chunk palette for CHANNEL_TYPE. When false, voxel values are direct library indices.
+	bool _has_block_palette = false;
+	StdVector<PaletteEntry> _block_palette;
 };
 
 void get_unscaled_sdf(const VoxelBuffer &voxels, Span<float> sdf);

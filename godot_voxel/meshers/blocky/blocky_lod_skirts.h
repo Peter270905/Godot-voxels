@@ -193,6 +193,14 @@ void append_side_skirts(
 						w[i++] = index_offset + side_surface.indices[j];
 					}
 				}
+
+				if (!arrays.uv2s.empty() || voxel_baked_data.texture_layer >= 0) {
+					if (arrays.uv2s.size() < index_offset) {
+						arrays.uv2s.resize(index_offset, Vector2f(-1.0f, 0.0f));
+					}
+					const unsigned int append_uv2 = arrays.uv2s.size();
+					arrays.uv2s.resize(append_uv2 + vertex_count, Vector2f(static_cast<float>(voxel_baked_data.texture_layer), 0.0f));
+				}
 			}
 		}
 	}

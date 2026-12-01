@@ -234,6 +234,7 @@ void VoxelBuffer::clear(const VoxelFormat *new_format) {
 
 	_size = Vector3i();
 	clear_voxel_metadata();
+	clear_block_palette();
 }
 
 void VoxelBuffer::clear_channel(unsigned int channel_index, uint64_t clear_value) {
@@ -602,7 +603,18 @@ void VoxelBuffer::copy_channel_from(const VoxelBuffer &other, unsigned int chann
 	Channel &channel = _channels[channel_index];
 	const Channel &other_channel = other._channels[channel_index];
 
-	ZN_ASSERT_RETURN(other_channel.depth == channel.depth);
+	if (channel_index == CHANNEL_TYPE) {
+		_has_block_palette = other._has_block_palette;
+		_block_palette = other._block_palette;
+		if (channel.depth != other_channel.depth) {
+			if (channel.compression != COMPRESSION_UNIFORM) {
+				delete_channel(channel_index);
+			}
+			channel.depth = other_channel.depth;
+		}
+	} else {
+		ZN_ASSERT_RETURN(other_channel.depth == channel.depth);
+	}
 
 	if (other_channel.compression != COMPRESSION_UNIFORM) {
 		// Other is not uniform, make sure we allocate our channel
@@ -643,6 +655,11 @@ void VoxelBuffer::copy_channel_from(
 	//
 	ZN_DSTACK();
 	ZN_ASSERT_RETURN(channel_index < MAX_CHANNELS);
+
+	if (channel_index == CHANNEL_TYPE && (_has_block_palette || other._has_block_palette)) {
+		copy_palette_type_region_from(other, src_min, src_max, dst_min);
+		return;
+	}
 
 	Channel &channel = _channels[channel_index];
 	const Channel &other_channel = other._channels[channel_index];
@@ -712,6 +729,10 @@ void VoxelBuffer::move_to(VoxelBuffer &dst) {
 
 	dst._block_metadata = std::move(_block_metadata);
 	dst._voxel_metadata = std::move(_voxel_metadata);
+	dst._has_block_palette = _has_block_palette;
+	dst._block_palette = std::move(_block_palette);
+	_has_block_palette = false;
+	_block_palette.clear();
 
 	for (unsigned int i = 0; i < _channels.size(); ++i) {
 		Channel &channel = _channels[i];
@@ -1202,6 +1223,248 @@ void VoxelBuffer::copy_voxel_metadata(const VoxelBuffer &src_buffer) {
 	}
 
 	_block_metadata.copy_from(src_buffer._block_metadata);
+}
+
+void VoxelBuffer::clear_block_palette() {
+	_has_block_palette = false;
+	_block_palette.clear();
+}
+
+bool VoxelBuffer::upgrade_channel_8_to_16(unsigned int channel_index) {
+	ZN_ASSERT_RETURN_V(channel_index < MAX_CHANNELS, false);
+	Channel &channel = _channels[channel_index];
+	if (channel.depth == DEPTH_16_BIT) {
+		return true;
+	}
+	if (channel.depth != DEPTH_8_BIT) {
+		return false;
+	}
+	if (channel.compression == COMPRESSION_UNIFORM) {
+		channel.depth = DEPTH_16_BIT;
+		return true;
+	}
+
+	const size_t volume = get_volume();
+	const size_t new_size = volume * sizeof(uint16_t);
+	uint8_t *new_data = allocate_channel_data(new_size, _allocator);
+	if (new_data == nullptr) {
+		ERR_PRINT("Out of memory upgrading VoxelBuffer channel from 8-bit to 16-bit");
+		return false;
+	}
+
+	uint16_t *dst16 = reinterpret_cast<uint16_t *>(new_data);
+	const uint8_t *src8 = channel.data;
+	for (size_t i = 0; i < volume; ++i) {
+		dst16[i] = static_cast<uint16_t>(src8[i]);
+	}
+
+	free_channel_data(channel.data, channel.size_in_bytes, _allocator);
+	channel.data = new_data;
+	channel.size_in_bytes = static_cast<uint32_t>(new_size);
+	channel.depth = DEPTH_16_BIT;
+	return true;
+}
+
+void VoxelBuffer::ensure_block_palette() {
+	if (_has_block_palette) {
+		return;
+	}
+	_has_block_palette = true;
+	_block_palette.clear();
+	// Index 0 is always reserved for air / empty
+	_block_palette.push_back(PaletteEntry{ StdString(), 0 });
+
+	Channel &channel = _channels[CHANNEL_TYPE];
+	if (channel.compression == COMPRESSION_UNIFORM) {
+		if (channel.defval != 0) {
+			const uint16_t lid = get_or_allocate_palette_entry(PaletteEntry{ StdString(), static_cast<uint32_t>(channel.defval) });
+			channel.defval = lid;
+		}
+		return;
+	}
+
+	const size_t volume = get_volume();
+	FlatMap<uint32_t, uint16_t> remap;
+
+	auto map_raw = [&](uint32_t raw) -> uint16_t {
+		if (raw == 0) {
+			return 0;
+		}
+		const uint16_t *found = remap.find(raw);
+		if (found != nullptr) {
+			return *found;
+		}
+		const uint16_t lid = get_or_allocate_palette_entry(PaletteEntry{ StdString(), raw });
+		remap.insert_or_assign(raw, lid);
+		return lid;
+	};
+
+	if (channel.depth == DEPTH_8_BIT) {
+		for (size_t i = 0; i < volume; ++i) {
+			const uint32_t raw = channel.data[i];
+			if (raw == 0) {
+				continue;
+			}
+			const uint16_t lid = map_raw(raw);
+			// get_or_allocate_palette_entry might have upgraded channel depth if >255 entries
+			if (channel.depth == DEPTH_8_BIT) {
+				channel.data[i] = static_cast<uint8_t>(lid);
+			} else {
+				reinterpret_cast<uint16_t *>(channel.data)[i] = lid;
+			}
+		}
+	} else if (channel.depth == DEPTH_16_BIT) {
+		uint16_t *data16 = reinterpret_cast<uint16_t *>(channel.data);
+		for (size_t i = 0; i < volume; ++i) {
+			const uint32_t raw = data16[i];
+			if (raw == 0) {
+				continue;
+			}
+			data16[i] = map_raw(raw);
+		}
+	}
+}
+
+uint16_t VoxelBuffer::get_or_allocate_palette_entry(const PaletteEntry &entry) {
+	if (!_has_block_palette) {
+		ensure_block_palette();
+	}
+	if (entry.name.empty() && entry.legacy_id == 0) {
+		return 0;
+	}
+	for (size_t i = 1; i < _block_palette.size(); ++i) {
+		if (_block_palette[i] == entry) {
+			return static_cast<uint16_t>(i);
+		}
+	}
+	if (_block_palette.size() >= 65535) {
+		ERR_PRINT("VoxelBuffer chunk block palette overflow (65535 unique blocks in single chunk)");
+		return 0;
+	}
+	const size_t new_index = _block_palette.size();
+	if (new_index > 255 && _channels[CHANNEL_TYPE].depth == DEPTH_8_BIT) {
+		if (!upgrade_channel_8_to_16(CHANNEL_TYPE)) {
+			return 0;
+		}
+	}
+	_block_palette.push_back(entry);
+	return static_cast<uint16_t>(new_index);
+}
+
+void VoxelBuffer::set_voxel_by_name(const StdString &block_name, int x, int y, int z) {
+	ZN_ASSERT_RETURN(is_position_valid(x, y, z));
+	if (block_name.empty()) {
+		set_voxel(0, x, y, z, CHANNEL_TYPE);
+		return;
+	}
+	ensure_block_palette();
+	const uint16_t lid = get_or_allocate_palette_entry(PaletteEntry{ block_name, 0 });
+	set_voxel(lid, x, y, z, CHANNEL_TYPE);
+}
+
+StdString VoxelBuffer::get_voxel_name(int x, int y, int z) const {
+	ZN_ASSERT_RETURN_V(is_position_valid(x, y, z), StdString());
+	if (!_has_block_palette) {
+		return StdString();
+	}
+	const uint64_t val = get_voxel(x, y, z, CHANNEL_TYPE);
+	if (val < _block_palette.size()) {
+		return _block_palette[val].name;
+	}
+	return StdString();
+}
+
+void VoxelBuffer::set_palette_from_deserializer(StdVector<PaletteEntry> &&entries) {
+	_block_palette = std::move(entries);
+	_has_block_palette = !_block_palette.empty();
+	if (_has_block_palette && !(_block_palette[0].name.empty() && _block_palette[0].legacy_id == 0)) {
+		// Sanity guard: index 0 must remain empty/air
+		_block_palette[0] = PaletteEntry{ StdString(), 0 };
+	}
+}
+
+void VoxelBuffer::copy_palette_type_region_from(
+		const VoxelBuffer &other,
+		Vector3i src_min,
+		Vector3i src_max,
+		Vector3i dst_min
+) {
+	Vector3iUtil::sort_min_max(src_min, src_max);
+	clip_copy_region(src_min, src_max, other._size, dst_min, _size);
+	const Vector3i area_size = src_max - src_min;
+	if (area_size.x <= 0 || area_size.y <= 0 || area_size.z <= 0) {
+		return;
+	}
+
+	ensure_block_palette();
+
+	const Channel &other_ch = other._channels[CHANNEL_TYPE];
+
+	if (other_ch.compression == COMPRESSION_UNIFORM) {
+		const uint64_t src_val = other_ch.defval;
+		uint16_t dst_lid = 0;
+		if (src_val != 0) {
+			if (other._has_block_palette && src_val < other._block_palette.size()) {
+				dst_lid = get_or_allocate_palette_entry(other._block_palette[src_val]);
+			} else if (!other._has_block_palette) {
+				dst_lid = get_or_allocate_palette_entry(PaletteEntry{ StdString(), static_cast<uint32_t>(src_val) });
+			}
+		}
+		fill_area(dst_lid, dst_min, dst_min + area_size, CHANNEL_TYPE);
+		return;
+	}
+
+	// Non-uniform source
+	if (_channels[CHANNEL_TYPE].compression == COMPRESSION_UNIFORM) {
+		ZN_ASSERT_RETURN(create_channel(CHANNEL_TYPE, _channels[CHANNEL_TYPE].defval));
+	}
+
+	StdVector<uint16_t> remap;
+	FlatMap<uint32_t, uint16_t> legacy_remap;
+
+	if (other._has_block_palette) {
+		remap.resize(other._block_palette.size(), 0);
+		for (size_t i = 1; i < other._block_palette.size(); ++i) {
+			remap[i] = get_or_allocate_palette_entry(other._block_palette[i]);
+		}
+	}
+
+	auto resolve_src_val = [&](uint32_t sv) -> uint16_t {
+		if (sv == 0) {
+			return 0;
+		}
+		if (other._has_block_palette) {
+			return sv < remap.size() ? remap[sv] : 0;
+		}
+		const uint16_t *found = legacy_remap.find(sv);
+		if (found != nullptr) {
+			return *found;
+		}
+		const uint16_t lid = get_or_allocate_palette_entry(PaletteEntry{ StdString(), sv });
+		legacy_remap.insert_or_assign(sv, lid);
+		return lid;
+	};
+
+	const Vector3i dst_max = dst_min + area_size;
+	const bool src_is_16 = (other_ch.depth == DEPTH_16_BIT);
+	const uint8_t *src8 = src_is_16 ? nullptr : other_ch.data;
+	const uint16_t *src16 = src_is_16 ? reinterpret_cast<const uint16_t *>(other_ch.data) : nullptr;
+
+	for (int z = 0; z < area_size.z; ++z) {
+		for (int x = 0; x < area_size.x; ++x) {
+			const uint32_t src_col = other.get_index(src_min.x + x, src_min.y, src_min.z + z);
+			const uint32_t dst_col = get_index(dst_min.x + x, dst_min.y, dst_min.z + z);
+			for (int y = 0; y < area_size.y; ++y) {
+				const uint32_t sv = src_is_16 ? src16[src_col + y] : src8[src_col + y];
+				const uint16_t dv = resolve_src_val(sv);
+				if (_channels[CHANNEL_TYPE].depth == DEPTH_16_BIT) {
+					reinterpret_cast<uint16_t *>(_channels[CHANNEL_TYPE].data)[dst_col + y] = dv;
+				} else {
+					_channels[CHANNEL_TYPE].data[dst_col + y] = static_cast<uint8_t>(dv);
+				}
+			}
+		}
+	}
 }
 
 #ifdef VOXEL_TESTS

@@ -31,6 +31,7 @@ public:
 	static const uint16_t AIR_ID = 0;
 	static const uint8_t NULL_FLUID_INDEX = 255;
 	static constexpr uint32_t MAX_SURFACES = 2;
+	static constexpr unsigned int MAX_VARIANTS = 16;
 
 	VoxelBlockyModel();
 
@@ -99,6 +100,18 @@ public:
 	void set_light_filter(int filter);
 	int get_light_filter() const;
 
+	void set_texture_layer(int layer);
+	int get_texture_layer() const;
+
+	void set_pipe_group(const String &group);
+	String get_pipe_group() const;
+
+	void set_pipe_acceptor_group(const String &group);
+	String get_pipe_acceptor_group() const;
+
+	void set_pipe_radius(float radius);
+	float get_pipe_radius() const;
+
 	//------------------------------------------
 	// Properties for internal usage only
 
@@ -111,6 +124,10 @@ public:
 	}
 	const StdVector<AABB> &get_collision_aabbs_v() const {
 		return _collision_aabbs;
+	}
+
+	const StdVector<Ref<VoxelBlockyModel>> &get_variants_v() const {
+		return _variants;
 	}
 
 	struct LegacyProperties {
@@ -159,6 +176,8 @@ private:
 
 	TypedArray<AABB> _b_get_collision_aabbs() const;
 	void _b_set_collision_aabbs(TypedArray<AABB> array);
+	TypedArray<VoxelBlockyModel> _b_get_variants() const;
+	void _b_set_variants(TypedArray<VoxelBlockyModel> array);
 	void _b_rotate_90(Vector3i::Axis axis, bool clockwise);
 
 	// Properties
@@ -195,7 +214,14 @@ private:
 	uint8_t _light_emission = 0;
 	uint8_t _light_filter = 15;
 
+	int32_t _texture_layer = -1;
+	String _pipe_group;
+	String _pipe_acceptor_group;
+	float _pipe_radius = 0.18f;
+
 	Color _color;
+
+	StdVector<Ref<VoxelBlockyModel>> _variants;
 
 	LegacyProperties _legacy_properties;
 };

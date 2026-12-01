@@ -74,18 +74,44 @@ void VoxelBlockyLibrary::bake() {
 	StdVector<Ref<VoxelBlockyFluid>> indexed_fluids;
 
 	_baked_data.models.resize(_voxel_models.size());
-	for (uint16_t model_index = 0; model_index < _voxel_models.size(); ++model_index) {
+	_baked_data.extra_variant_models.clear();
+	_baked_data.model_index_by_name.clear();
+	for (uint32_t model_index = 0; model_index < _voxel_models.size(); ++model_index) {
 		Ref<VoxelBlockyModel> config = _voxel_models[model_index];
 		blocky::BakedModel &baked_model = _baked_data.models[model_index];
+		baked_model.clear();
 
 		if (config.is_valid()) {
+			const String &model_name = config->get_name();
+			if (!model_name.is_empty()) {
+				_baked_data.model_index_by_name[zylann::godot::to_std_string(model_name)] = model_index;
+			}
+			const StdVector<Ref<VoxelBlockyModel>> &variants = config->get_variants_v();
+			Ref<VoxelBlockyModel> base_config = config;
+			if (!variants.empty() && variants[0].is_valid()) {
+				base_config = variants[0];
+			}
+
 			blocky::ModelBakingContext context{
 				baked_model, _bake_tangents, materials, indexed_fluids, _baked_data.fluids
 			};
-			config->bake(context);
+			base_config->bake(context);
 
-		} else {
-			baked_model.clear();
+			const size_t variant_count = math::min(variants.size(), size_t(VoxelBlockyModel::MAX_VARIANTS));
+			for (size_t v = 1; v < variant_count; ++v) {
+				Ref<VoxelBlockyModel> var_config = variants[v];
+				if (var_config.is_valid()) {
+					const uint32_t extra_idx = _baked_data.extra_variant_models.size();
+					_baked_data.extra_variant_models.push_back(blocky::BakedModel());
+					blocky::BakedModel &extra_baked = _baked_data.extra_variant_models.back();
+					blocky::ModelBakingContext var_context{
+						extra_baked, _bake_tangents, materials, indexed_fluids, _baked_data.fluids
+					};
+					var_config->bake(var_context);
+					baked_model.variant_baked_indices[v] = extra_idx;
+					baked_model.has_variants = true;
+				}
+			}
 		}
 	}
 
@@ -124,6 +150,24 @@ int VoxelBlockyLibrary::add_model(Ref<VoxelBlockyModel> model) {
 	_voxel_models.push_back(model);
 	_needs_baking = true;
 	return index;
+}
+
+int VoxelBlockyLibrary::register_named_model(const String &block_name, Ref<VoxelBlockyModel> model) {
+	ERR_FAIL_COND_V(block_name.is_empty(), -1);
+	ERR_FAIL_COND_V(model.is_null(), -1);
+
+	model->set_name(block_name);
+
+	for (size_t i = 0; i < _voxel_models.size(); ++i) {
+		const Ref<VoxelBlockyModel> &existing = _voxel_models[i];
+		if (existing.is_valid() && existing->get_name() == block_name) {
+			_voxel_models[i] = model;
+			_needs_baking = true;
+			return static_cast<int>(i);
+		}
+	}
+
+	return add_model(model);
 }
 
 // unsigned int VoxelBlockyLibrary::get_model_count() const {
@@ -273,6 +317,7 @@ void VoxelBlockyLibrary::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_models"), &VoxelBlockyLibrary::_b_set_models);
 
 	ClassDB::bind_method(D_METHOD("add_model", "model"), &VoxelBlockyLibrary::add_model);
+	ClassDB::bind_method(D_METHOD("register_named_model", "block_name", "model"), &VoxelBlockyLibrary::register_named_model);
 
 	ClassDB::bind_method(D_METHOD("get_model", "index"), &VoxelBlockyLibrary::_b_get_model);
 	ClassDB::bind_method(
