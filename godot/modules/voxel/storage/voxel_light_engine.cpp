@@ -243,19 +243,26 @@ void VoxelLightEngine::remove_sun_light(IVoxelLightAccessor &accessor, Vector3i 
 // High-level Block Placed / Removed Notifications
 // -------------------------------------------------------------------------------------------------
 
-void VoxelLightEngine::on_block_placed(IVoxelLightAccessor &accessor, Vector3i pos, uint16_t new_type) {
+void VoxelLightEngine::on_block_placed(IVoxelLightAccessor &accessor, Vector3i pos, uint16_t new_type, uint8_t new_variant) {
 	if (!accessor.is_valid_pos(pos)) {
 		return;
 	}
 	const blocky::BakedLibrary *lib = accessor.get_library();
 	const uint8_t filter = get_filter(lib, new_type);
-	const uint8_t emission = get_emission(lib, new_type);
+	const uint8_t emission = get_emission(lib, new_type, new_variant);
 
 	const uint8_t old_packed = accessor.get_light(pos);
 	const uint8_t old_block_light = VoxelLight::get_block(old_packed);
 	const uint8_t old_sun_light = VoxelLight::get_sun(old_packed);
 
 	if (filter >= 15) {
+		if (old_block_light > 0) {
+			remove_block_light(accessor, pos, old_block_light);
+		}
+		if (old_sun_light > 0) {
+			remove_sun_light(accessor, pos, old_sun_light);
+		}
+	} else if (filter > 0) {
 		if (old_block_light > 0) {
 			remove_block_light(accessor, pos, old_block_light);
 		}
@@ -269,12 +276,12 @@ void VoxelLightEngine::on_block_placed(IVoxelLightAccessor &accessor, Vector3i p
 	}
 }
 
-void VoxelLightEngine::on_block_removed(IVoxelLightAccessor &accessor, Vector3i pos, uint16_t old_type) {
+void VoxelLightEngine::on_block_removed(IVoxelLightAccessor &accessor, Vector3i pos, uint16_t old_type, uint8_t old_variant) {
 	if (!accessor.is_valid_pos(pos)) {
 		return;
 	}
 	const blocky::BakedLibrary *lib = accessor.get_library();
-	const uint8_t old_emission = get_emission(lib, old_type);
+	const uint8_t old_emission = get_emission(lib, old_type, old_variant);
 
 	if (old_emission > 0) {
 		remove_block_light(accessor, pos, old_emission);
@@ -299,8 +306,44 @@ void VoxelLightEngine::on_block_removed(IVoxelLightAccessor &accessor, Vector3i 
 		}
 	}
 
+	// Re-propagate block light and sunlight from all 6 neighbors into the newly opened cell
+	for (int i = 0; i < 6; ++i) {
+		const Vector3i npos = pos + NEIGHBORS[i];
+		if (!accessor.is_valid_pos(npos)) {
+			continue;
+		}
+		const uint8_t n_packed = accessor.get_light(npos);
+		const uint8_t n_block = VoxelLight::get_block(n_packed);
+		const uint8_t n_sun = VoxelLight::get_sun(n_packed);
+		if (n_block > 1) {
+			_block_propagate_queue.push({ npos, n_block });
+		}
+		if (n_sun > 1) {
+			_sun_propagate_queue.push({ npos, n_sun });
+		}
+	}
+
 	propagate_block_light(accessor);
 	propagate_sun_light(accessor);
+}
+
+void VoxelLightEngine::on_variant_changed(
+		IVoxelLightAccessor &accessor, Vector3i pos, uint16_t type, uint8_t old_variant, uint8_t new_variant) {
+	if (!accessor.is_valid_pos(pos) || type == 0) {
+		return;
+	}
+	const blocky::BakedLibrary *lib = accessor.get_library();
+	const uint8_t old_emission = get_emission(lib, type, old_variant);
+	const uint8_t new_emission = get_emission(lib, type, new_variant);
+	if (old_emission == new_emission) {
+		return;
+	}
+	if (old_emission > 0) {
+		remove_block_light(accessor, pos, old_emission);
+	}
+	if (new_emission > 0) {
+		add_block_light(accessor, pos, new_emission);
+	}
 }
 
 // -------------------------------------------------------------------------------------------------
@@ -311,14 +354,18 @@ void VoxelLightEngine::calculate_buffer_lighting(
 		VoxelBuffer &buffer, const blocky::BakedLibrary *library, bool calculate_sunlight) {
 	if (buffer.is_uniform(VoxelBuffer::CHANNEL_TYPE)) {
 		const uint16_t type = static_cast<uint16_t>(buffer.get_voxel(0, 0, 0, VoxelBuffer::CHANNEL_TYPE));
-		const uint8_t emission = get_emission(library, type);
-		if (emission == 0) {
-			if (type == 0 && calculate_sunlight) {
-				buffer.fill(VoxelLight::set_sun(0, 15), VoxelBuffer::CHANNEL_LIGHT);
-			} else {
-				buffer.fill(0, VoxelBuffer::CHANNEL_LIGHT);
+		const bool has_variants = (library != nullptr && library->has_model(type) && library->models[type].has_variants);
+		if (!has_variants || buffer.is_uniform(VoxelBuffer::CHANNEL_VARIANT)) {
+			const uint8_t variant = has_variants ? static_cast<uint8_t>(buffer.get_voxel(0, 0, 0, VoxelBuffer::CHANNEL_VARIANT)) : 0;
+			const uint8_t emission = get_emission(library, type, variant);
+			if (emission == 0) {
+				if (type == 0 && calculate_sunlight) {
+					buffer.fill(VoxelLight::set_sun(0, 15), VoxelBuffer::CHANNEL_LIGHT);
+				} else {
+					buffer.fill(0, VoxelBuffer::CHANNEL_LIGHT);
+				}
+				return;
 			}
-			return;
 		}
 	}
 
@@ -333,7 +380,8 @@ void VoxelLightEngine::calculate_buffer_lighting(
 		Span<const uint16_t> types = accessor.get_types_16();
 		for (size_t i = 0; i < volume; ++i) {
 			const uint16_t type = types[i];
-			const uint8_t emission = get_emission(library, type);
+			const uint8_t variant = (library != nullptr && library->has_model(type) && library->models[type].has_variants) ? accessor.get_variant_fast_index(i) : 0;
+			const uint8_t emission = get_emission(library, type, variant);
 			if (emission > 0) {
 				const int y = static_cast<int>(i % size.y);
 				const size_t xz = i / size.y;
@@ -349,7 +397,8 @@ void VoxelLightEngine::calculate_buffer_lighting(
 			for (int x = 0; x < size.x; ++x) {
 				for (int y = 0; y < size.y; ++y) {
 					const uint16_t type = accessor.get_type_fast(x, y, z);
-					const uint8_t emission = get_emission(library, type);
+					const uint8_t variant = (library != nullptr && library->has_model(type) && library->models[type].has_variants) ? accessor.get_variant_fast(x, y, z) : 0;
+					const uint8_t emission = get_emission(library, type, variant);
 					if (emission > 0) {
 						const uint8_t cur = accessor.get_light_fast(x, y, z);
 						accessor.set_light_fast(x, y, z, VoxelLight::set_block(cur, emission));
@@ -427,10 +476,14 @@ void VoxelLightEngine::calculate_buffer_lighting_with_heightmap(
 ) {
 	if (buffer.is_uniform(VoxelBuffer::CHANNEL_TYPE)) {
 		const uint16_t type = static_cast<uint16_t>(buffer.get_voxel(0, 0, 0, VoxelBuffer::CHANNEL_TYPE));
-		const uint8_t emission = get_emission(library, type);
-		if (emission == 0 && type != 0) {
-			buffer.fill(0, VoxelBuffer::CHANNEL_LIGHT);
-			return;
+		const bool has_variants = (library != nullptr && library->has_model(type) && library->models[type].has_variants);
+		if (!has_variants || buffer.is_uniform(VoxelBuffer::CHANNEL_VARIANT)) {
+			const uint8_t variant = has_variants ? static_cast<uint8_t>(buffer.get_voxel(0, 0, 0, VoxelBuffer::CHANNEL_VARIANT)) : 0;
+			const uint8_t emission = get_emission(library, type, variant);
+			if (emission == 0 && type != 0) {
+				buffer.fill(0, VoxelBuffer::CHANNEL_LIGHT);
+				return;
+			}
 		}
 	}
 
@@ -445,7 +498,8 @@ void VoxelLightEngine::calculate_buffer_lighting_with_heightmap(
 		Span<const uint16_t> types = accessor.get_types_16();
 		for (size_t i = 0; i < volume; ++i) {
 			const uint16_t type = types[i];
-			const uint8_t emission = get_emission(library, type);
+			const uint8_t variant = (library != nullptr && library->has_model(type) && library->models[type].has_variants) ? accessor.get_variant_fast_index(i) : 0;
+			const uint8_t emission = get_emission(library, type, variant);
 			if (emission > 0) {
 				const int y = static_cast<int>(i % size.y);
 				const size_t xz = i / size.y;
@@ -461,7 +515,8 @@ void VoxelLightEngine::calculate_buffer_lighting_with_heightmap(
 			for (int x = 0; x < size.x; ++x) {
 				for (int y = 0; y < size.y; ++y) {
 					const uint16_t type = accessor.get_type_fast(x, y, z);
-					const uint8_t emission = get_emission(library, type);
+					const uint8_t variant = (library != nullptr && library->has_model(type) && library->models[type].has_variants) ? accessor.get_variant_fast(x, y, z) : 0;
+					const uint8_t emission = get_emission(library, type, variant);
 					if (emission > 0) {
 						const uint8_t cur = accessor.get_light_fast(x, y, z);
 						accessor.set_light_fast(x, y, z, VoxelLight::set_block(cur, emission));
@@ -490,13 +545,11 @@ void VoxelLightEngine::calculate_buffer_lighting_with_heightmap(
 				continue;
 			}
 
-			// From top down to surface: sunlight = 15
+			// From top down to first solid/filtering block: sunlight = 15.
+			// Since surface_local_y < size.y, this column is open to sky from the top of the buffer,
+			// so do not stop early at surface_local_y (otherwise carved pits/valleys stay unlit).
 			int last_y = size.y;
 			for (int y = size.y - 1; y >= 0; --y) {
-				if (y <= surface_local_y) {
-					// Reached surface ground level, stop vertical sunlight
-					break;
-				}
 				const uint16_t type = accessor.get_type_fast(x, y, z);
 				const uint8_t filter = get_filter(library, type);
 				if (filter > 0) {

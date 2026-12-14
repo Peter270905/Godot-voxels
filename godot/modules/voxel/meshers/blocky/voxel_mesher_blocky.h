@@ -114,7 +114,7 @@ protected:
 
 private:
 	struct Parameters {
-		float baked_occlusion_darkness = 0.8;
+		float baked_occlusion_darkness = 0.45;
 		bool bake_occlusion = true;
 		bool bake_light = true;
 		uint8_t shadow_occluders_mask = 0;

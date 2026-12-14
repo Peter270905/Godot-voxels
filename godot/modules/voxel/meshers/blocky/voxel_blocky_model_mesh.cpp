@@ -28,7 +28,7 @@ void VoxelBlockyModelMesh::set_mesh(Ref<Mesh> mesh) {
 	}
 	_mesh = mesh;
 	if (_mesh.is_valid()) {
-		set_surface_count(_mesh->get_surface_count());
+		set_surface_count(math::min(static_cast<uint32_t>(_mesh->get_surface_count()), MAX_SURFACES));
 	} else {
 		set_surface_count(0);
 	}

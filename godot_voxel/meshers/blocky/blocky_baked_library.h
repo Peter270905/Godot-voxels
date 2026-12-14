@@ -33,6 +33,7 @@ static constexpr unsigned int MAX_MATERIALS = 65536;
 static const uint16_t AIR_ID = 0;
 static const uint8_t NULL_FLUID_INDEX = 255;
 static constexpr uint32_t MAX_SURFACES = 2;
+static constexpr unsigned int MAX_VARIANTS = 256;
 
 // Plain data strictly used by the mesher.
 // It becomes distinct because it's going to be used in a multithread environment,
@@ -141,7 +142,7 @@ struct BakedModel {
 	float pipe_radius = 0.18f;
 
 	bool has_variants = false;
-	FixedArray<uint32_t, 16> variant_baked_indices;
+	FixedArray<uint32_t, MAX_VARIANTS> variant_baked_indices;
 
 	BakedModel() {
 		for (uint32_t &idx : variant_baked_indices) {
@@ -222,11 +223,10 @@ struct BakedLibrary {
 
 	inline const BakedModel &get_model(uint32_t type_id, uint8_t variant_id) const {
 		const BakedModel &base = models[type_id];
-		if (variant_id == 0 || !base.has_variants) {
+		if (variant_id == 0 || !base.has_variants || variant_id >= MAX_VARIANTS) {
 			return base;
 		}
-		const uint8_t idx = variant_id & 0x0F;
-		const uint32_t extra_idx = base.variant_baked_indices[idx];
+		const uint32_t extra_idx = base.variant_baked_indices[variant_id];
 		if (extra_idx != UINT32_MAX && extra_idx < extra_variant_models.size()) {
 			return extra_variant_models[extra_idx];
 		}

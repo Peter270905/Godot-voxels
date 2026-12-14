@@ -272,6 +272,7 @@ static uint32_t hash_pipe_group_fnv1a(const String &s) {
 }
 
 void VoxelBlockyModel::set_surface_count(unsigned int new_count) {
+	new_count = math::min(static_cast<uint32_t>(new_count), MAX_SURFACES);
 	if (new_count != _surface_count) {
 		_surface_count = new_count;
 #ifdef TOOLS_ENABLED

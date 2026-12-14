@@ -34,6 +34,17 @@ inline bool contributes_to_ao(const BakedLibrary &lib, uint32_t voxel_id) {
 	return true;
 }
 
+inline bool contributes_light_sample(const BakedLibrary &lib, uint32_t voxel_id) {
+	if (voxel_id == 0) {
+		return true;
+	}
+	if (voxel_id < lib.models.size()) {
+		const BakedModel &t = lib.models[voxel_id];
+		return !t.contributes_to_ao && (t.light_filter < 15 || t.light_emission > 0);
+	}
+	return false;
+}
+
 StdVector<int> &get_tls_index_offsets() {
 	static thread_local StdVector<int> tls_index_offsets;
 	return tls_index_offsets;
@@ -450,7 +461,7 @@ void generate_mesh(
 							const unsigned int edge = Cube::g_side_edges[side][j];
 							const int edge_idx = voxel_index + edge_neighbor_lut[edge];
 							const int edge_neighbor_id = type_buffer[edge_idx];
-							if (!contributes_to_ao(library, edge_neighbor_id)) {
+							if (contributes_light_sample(library, edge_neighbor_id)) {
 								const uint8_t elight = get_light_at(edge_idx);
 								const int esun = VoxelLight::get_sun(elight);
 								const int eblock = VoxelLight::get_block(elight);
@@ -470,7 +481,7 @@ void generate_mesh(
 							if (shaded_corner[corner] < 2) {
 								const int corner_idx = voxel_index + corner_neighbor_lut[corner];
 								const int corner_neighbor_id = type_buffer[corner_idx];
-								if (!contributes_to_ao(library, corner_neighbor_id)) {
+								if (contributes_light_sample(library, corner_neighbor_id)) {
 									const uint8_t clight = get_light_at(corner_idx);
 									corner_sun_sum[corner] += VoxelLight::get_sun(clight);
 									corner_block_sum[corner] += VoxelLight::get_block(clight);
@@ -602,7 +613,69 @@ void generate_mesh(
 							arrays.indices.resize(arrays.indices.size() + index_count);
 							int *w = arrays.indices.data();
 							for (unsigned int j = 0; j < index_count; ++j) {
-								w[i++] = index_offset + side_indices[j];
+								w[i + j] = index_offset + side_indices[j];
+							}
+
+							// Flip quad diagonal when diagonal anisotropy causes dark triangle artifacts (Minecraft AO fix)
+							if (vertex_count == 4 && index_count == 6 && (bake_occlusion || has_light_data)) {
+								int counts[4] = { 0, 0, 0, 0 };
+								bool valid_quad = true;
+								for (unsigned int j = 0; j < 6; ++j) {
+									const int v_idx = side_indices[j];
+									if (v_idx < 0 || v_idx >= 4) {
+										valid_quad = false;
+										break;
+									}
+									++counts[v_idx];
+								}
+								if (valid_quad) {
+									int diag[2] = { -1, -1 };
+									int opp[2] = { -1, -1 };
+									int d_n = 0;
+									int o_n = 0;
+									for (int v = 0; v < 4; ++v) {
+										if (counts[v] == 2 && d_n < 2) {
+											diag[d_n++] = v;
+										} else if (counts[v] == 1 && o_n < 2) {
+											opp[o_n++] = v;
+										}
+									}
+									if (d_n == 2 && o_n == 2) {
+										const Color *vc = arrays.colors.data() + (arrays.colors.size() - 4);
+										auto vert_score = [&](int idx) -> float {
+											const Color &c = vc[idx];
+											if (has_light_data) {
+												return (c.r + c.g) * 0.5f + c.b * 0.85f;
+											}
+											return c.r;
+										};
+										if (vert_score(diag[0]) + vert_score(diag[1]) + 0.001f <
+												vert_score(opp[0]) + vert_score(opp[1])) {
+											int t0[3] = { side_indices[0], side_indices[1], side_indices[2] };
+											int t1[3] = { side_indices[3], side_indices[4], side_indices[5] };
+											int u0 = -1;
+											int u1 = -1;
+											for (int k = 0; k < 3; ++k) {
+												if (t0[k] == opp[0] || t0[k] == opp[1]) {
+													u0 = k;
+												}
+												if (t1[k] == opp[0] || t1[k] == opp[1]) {
+													u1 = k;
+												}
+											}
+											if (u0 >= 0 && u1 >= 0 && t0[u0] != t1[u1]) {
+												const int other_opp_0 = t1[u1];
+												const int other_opp_1 = t0[u0];
+												t0[(u0 + 2) % 3] = other_opp_0;
+												t1[(u1 + 2) % 3] = other_opp_1;
+												for (int k = 0; k < 3; ++k) {
+													w[i + k] = index_offset + t0[k];
+													w[i + 3 + k] = index_offset + t1[k];
+												}
+											}
+										}
+									}
+								}
 							}
 						}
 

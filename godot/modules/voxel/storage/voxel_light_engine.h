@@ -68,6 +68,12 @@ public:
 	virtual inline uint16_t get_type_unchecked(Vector3i pos) {
 		return get_type(pos);
 	}
+	virtual inline uint8_t get_variant(Vector3i pos) const {
+		return 0;
+	}
+	virtual inline uint8_t get_variant_unchecked(Vector3i pos) {
+		return get_variant(pos);
+	}
 	virtual inline uint8_t get_light_unchecked(Vector3i pos) {
 		return get_light(pos);
 	}
@@ -104,6 +110,17 @@ public:
 		} else {
 			_uniform_type = static_cast<uint16_t>(buffer.get_voxel(0, 0, 0, VoxelBuffer::CHANNEL_TYPE));
 		}
+
+		const VoxelBuffer::Depth var_depth = buffer.get_channel_depth(VoxelBuffer::CHANNEL_VARIANT);
+		if (buffer.get_channel_compression(VoxelBuffer::CHANNEL_VARIANT) != VoxelBuffer::COMPRESSION_UNIFORM) {
+			if (var_depth == VoxelBuffer::DEPTH_8_BIT) {
+				buffer.get_channel_data_read_only(VoxelBuffer::CHANNEL_VARIANT, _variants_8);
+			} else if (var_depth == VoxelBuffer::DEPTH_16_BIT) {
+				buffer.get_channel_data_read_only(VoxelBuffer::CHANNEL_VARIANT, _variants_16);
+			}
+		} else {
+			_uniform_variant = static_cast<uint8_t>(buffer.get_voxel(0, 0, 0, VoxelBuffer::CHANNEL_VARIANT));
+		}
 	}
 
 	inline size_t get_flat_index(int lx, int ly, int lz) const {
@@ -128,6 +145,33 @@ public:
 			return _types_32[idx];
 		}
 		return _uniform_type;
+	}
+
+	inline uint8_t get_variant_fast_index(size_t idx) const {
+		if (_variants_8.data() != nullptr) {
+			return _variants_8[idx];
+		} else if (_variants_16.data() != nullptr) {
+			return static_cast<uint8_t>(_variants_16[idx]);
+		}
+		return _uniform_variant;
+	}
+
+	inline uint8_t get_variant_fast(int lx, int ly, int lz) const {
+		return get_variant_fast_index(get_flat_index(lx, ly, lz));
+	}
+
+	inline uint8_t get_variant(Vector3i pos) const override {
+		const Vector3i local = pos - _offset;
+		if (static_cast<unsigned int>(local.x) >= static_cast<unsigned int>(_size.x) ||
+			static_cast<unsigned int>(local.y) >= static_cast<unsigned int>(_size.y) ||
+			static_cast<unsigned int>(local.z) >= static_cast<unsigned int>(_size.z)) {
+			return 0;
+		}
+		return get_variant_fast(local.x, local.y, local.z);
+	}
+
+	inline uint8_t get_variant_unchecked(Vector3i pos) override {
+		return get_variant_fast(pos.x - _offset.x, pos.y - _offset.y, pos.z - _offset.z);
 	}
 
 	inline uint8_t get_light_fast(int lx, int ly, int lz) const {
@@ -222,6 +266,9 @@ private:
 	Span<const uint8_t> _types_8;
 	Span<const uint32_t> _types_32;
 	uint16_t _uniform_type = 0;
+	Span<const uint8_t> _variants_8;
+	Span<const uint16_t> _variants_16;
+	uint8_t _uniform_variant = 0;
 };
 
 // Breadth-First Search (BFS) Voxel Lighting Engine.
@@ -243,8 +290,9 @@ public:
 	void propagate_sun_light(IVoxelLightAccessor &accessor);
 
 	// 3. Block placement and destruction helpers
-	void on_block_placed(IVoxelLightAccessor &accessor, Vector3i pos, uint16_t new_type);
-	void on_block_removed(IVoxelLightAccessor &accessor, Vector3i pos, uint16_t old_type);
+	void on_block_placed(IVoxelLightAccessor &accessor, Vector3i pos, uint16_t new_type, uint8_t new_variant = 0);
+	void on_block_removed(IVoxelLightAccessor &accessor, Vector3i pos, uint16_t old_type, uint8_t old_variant = 0);
+	void on_variant_changed(IVoxelLightAccessor &accessor, Vector3i pos, uint16_t type, uint8_t old_variant, uint8_t new_variant);
 
 	// 4. Batch lighting calculation for a single buffer/chunk
 	void calculate_buffer_lighting(VoxelBuffer &buffer, const blocky::BakedLibrary *library, bool calculate_sunlight = true);
@@ -266,9 +314,9 @@ public:
 		return 15; // Solid opaque default
 	}
 
-	inline uint8_t get_emission(const blocky::BakedLibrary *lib, uint16_t type) const {
+	inline uint8_t get_emission(const blocky::BakedLibrary *lib, uint16_t type, uint8_t variant = 0) const {
 		if (lib != nullptr && lib->has_model(type)) {
-			return lib->models[type].light_emission;
+			return lib->get_model(type, variant).light_emission;
 		}
 		return 0;
 	}
