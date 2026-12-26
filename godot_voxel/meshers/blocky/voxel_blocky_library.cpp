@@ -1,4 +1,5 @@
 #include "voxel_blocky_library.h"
+#include "../../storage/voxel_light.h"
 #include "../../constants/voxel_string_names.h"
 
 #ifdef ZN_GODOT_EXTENSION
@@ -76,6 +77,7 @@ void VoxelBlockyLibrary::bake() {
 	_baked_data.models.resize(_voxel_models.size());
 	_baked_data.extra_variant_models.clear();
 	_baked_data.model_index_by_name.clear();
+	_baked_data.has_colored_emitters = false;
 	for (uint32_t model_index = 0; model_index < _voxel_models.size(); ++model_index) {
 		Ref<VoxelBlockyModel> config = _voxel_models[model_index];
 		blocky::BakedModel &baked_model = _baked_data.models[model_index];
@@ -96,6 +98,14 @@ void VoxelBlockyLibrary::bake() {
 				baked_model, _bake_tangents, materials, indexed_fluids, _baked_data.fluids
 			};
 			base_config->bake(context);
+			if (baked_model.light_emission > 0) {
+				const uint8_t er = VoxelLightColor::get_r(baked_model.light_emission_rgb);
+				const uint8_t eg = VoxelLightColor::get_g(baked_model.light_emission_rgb);
+				const uint8_t eb = VoxelLightColor::get_b(baked_model.light_emission_rgb);
+				if (er != eg || eg != eb) {
+					_baked_data.has_colored_emitters = true;
+				}
+			}
 
 			const size_t variant_count = math::min(variants.size(), size_t(VoxelBlockyModel::MAX_VARIANTS));
 			for (size_t v = 1; v < variant_count; ++v) {
@@ -108,6 +118,14 @@ void VoxelBlockyLibrary::bake() {
 						extra_baked, _bake_tangents, materials, indexed_fluids, _baked_data.fluids
 					};
 					var_config->bake(var_context);
+					if (extra_baked.light_emission > 0) {
+						const uint8_t er = VoxelLightColor::get_r(extra_baked.light_emission_rgb);
+						const uint8_t eg = VoxelLightColor::get_g(extra_baked.light_emission_rgb);
+						const uint8_t eb = VoxelLightColor::get_b(extra_baked.light_emission_rgb);
+						if (er != eg || eg != eb) {
+							_baked_data.has_colored_emitters = true;
+						}
+					}
 					baked_model.variant_baked_indices[v] = extra_idx;
 					baked_model.has_variants = true;
 				}

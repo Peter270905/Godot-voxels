@@ -61,6 +61,16 @@ public:
 	Vector3i get_main_area_min() const;
 	Vector3i get_main_area_max() const;
 
+	void set_voxel_with_variant(Vector3i pos, uint64_t type_id, uint8_t variant_id);
+	void fill_box_with_variant(Vector3i box_min, Vector3i box_max, uint64_t type_id, uint8_t variant_id = 0);
+	void paste_structure(
+			Vector3i pos,
+			Ref<godot::VoxelBuffer> p_src,
+			uint8_t channels_mask,
+			bool skip_air = true,
+			bool only_replace_air = false
+	);
+
 	// Debug
 
 	// Create a standalone instance for testing purposes.
@@ -73,6 +83,9 @@ protected:
 	void _set_voxel(Vector3i pos, uint64_t v) override;
 	void _set_voxel_f(Vector3i pos, float v) override;
 	void _post_edit(const Box3i &box) override;
+
+	void _b_set_voxel_with_variant(Vector3i pos, int64_t type_id, int variant_id);
+	void _b_fill_box_with_variant(Vector3i box_min, Vector3i box_max, int64_t type_id, int variant_id);
 
 	static void _bind_methods();
 

@@ -29,7 +29,7 @@ namespace VoxelGeneratorMultipassCBStructs {
 
 // Pass limit is pretty low because in practice not that many should be needed, and it gets expensive really quick
 static constexpr int MAX_PASSES = 4;
-static constexpr int MAX_PASS_EXTENT = 2;
+static constexpr int MAX_PASS_EXTENT = 4;
 
 // Passes are internally split into subpasses: 1 subpass for pass 0, 2 subpasses for the others. Each subpass
 // depends on the previous. This is to cover side-effect of passes that can modify neighbors.

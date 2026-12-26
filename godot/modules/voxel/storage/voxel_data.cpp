@@ -331,6 +331,34 @@ bool VoxelData::try_set_voxel_by_name(const StdString &block_name, Vector3i pos)
 	return true;
 }
 
+bool VoxelData::try_set_light_color(uint16_t rgb, Vector3i pos) {
+	if (!_bounds_in_voxels.contains(pos)) {
+		return false;
+	}
+	Lod &data_lod0 = _lods[0];
+	const Vector3i block_pos_lod0 = data_lod0.map.voxel_to_block(pos);
+
+	SpatialLock3D::Write swlock(data_lod0.spatial_lock, BoxBounds3i::from_position(block_pos_lod0));
+
+	std::shared_ptr<VoxelBuffer> voxels =
+			try_get_writable_voxel_buffer_assuming_spatial_lock(data_lod0, block_pos_lod0);
+	if (voxels == nullptr) {
+		return false;
+	}
+
+	if (voxels->get_channel_depth(VoxelBuffer::CHANNEL_LIGHT_COLOR) != VoxelBuffer::DEPTH_16_BIT) {
+		if (rgb == 0) {
+			return false;
+		}
+		if (!voxels->upgrade_channel_8_to_16(VoxelBuffer::CHANNEL_LIGHT_COLOR)) {
+			return false;
+		}
+	}
+
+	voxels->set_voxel(rgb, data_lod0.map.to_local(pos), VoxelBuffer::CHANNEL_LIGHT_COLOR);
+	return true;
+}
+
 StdString VoxelData::get_voxel_name(Vector3i pos) const {
 	if (!_bounds_in_voxels.contains(pos)) {
 		return StdString();

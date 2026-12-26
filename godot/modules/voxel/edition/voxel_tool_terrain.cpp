@@ -78,6 +78,37 @@ public:
 		}
 	}
 
+	uint16_t get_light_color(Vector3i pos) override {
+		if (_terrain == nullptr) {
+			return 0;
+		}
+		VoxelSingleValue defval;
+		defval.i = 0;
+		return static_cast<uint16_t>(
+				_terrain->get_storage().get_voxel(pos, VoxelBuffer::CHANNEL_LIGHT_COLOR, defval).i
+		);
+	}
+
+	void set_light_color(Vector3i pos, uint16_t rgb) override {
+		if (_terrain == nullptr) {
+			return;
+		}
+		if (_terrain->get_storage().try_set_light_color(rgb, pos)) {
+			if (_has_dirty) {
+				_dirty_min = math::min(_dirty_min, pos);
+				_dirty_max = math::max(_dirty_max, pos);
+			} else {
+				_dirty_min = pos;
+				_dirty_max = pos;
+				_has_dirty = true;
+			}
+		}
+	}
+
+	bool ensure_light_color_storage() override {
+		return _terrain != nullptr;
+	}
+
 	bool is_valid_pos(Vector3i pos) const override {
 		if (_terrain == nullptr) {
 			return false;

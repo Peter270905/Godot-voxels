@@ -61,6 +61,21 @@ public:
 	// Set packed 8-bit light.
 	virtual void set_light(Vector3i pos, uint8_t light) = 0;
 
+	// Optional packed 12-bit RGB colored blocklight (RGB444 in uint16_t).
+	virtual inline uint16_t get_light_color(Vector3i pos) {
+		return 0;
+	}
+	virtual inline void set_light_color(Vector3i pos, uint16_t rgb) {}
+	virtual inline uint16_t get_light_color_unchecked(Vector3i pos) {
+		return get_light_color(pos);
+	}
+	virtual inline void set_light_color_unchecked(Vector3i pos, uint16_t rgb) {
+		set_light_color(pos, rgb);
+	}
+	virtual inline bool ensure_light_color_storage() {
+		return false;
+	}
+
 	// Check if position is accessible and within bounds.
 	virtual bool is_valid_pos(Vector3i pos) const = 0;
 
@@ -121,6 +136,27 @@ public:
 		} else {
 			_uniform_variant = static_cast<uint8_t>(buffer.get_voxel(0, 0, 0, VoxelBuffer::CHANNEL_VARIANT));
 		}
+
+		if (buffer.get_channel_depth(VoxelBuffer::CHANNEL_LIGHT_COLOR) == VoxelBuffer::DEPTH_16_BIT &&
+			buffer.get_channel_compression(VoxelBuffer::CHANNEL_LIGHT_COLOR) != VoxelBuffer::COMPRESSION_UNIFORM) {
+			buffer.get_channel_data(VoxelBuffer::CHANNEL_LIGHT_COLOR, _light_color_data);
+		}
+	}
+
+	inline bool ensure_light_color_storage() override {
+		if (_light_color_data.data() != nullptr) {
+			return true;
+		}
+		if (_buffer.get_channel_depth(VoxelBuffer::CHANNEL_LIGHT_COLOR) == VoxelBuffer::DEPTH_8_BIT) {
+			if (!_buffer.upgrade_channel_8_to_16(VoxelBuffer::CHANNEL_LIGHT_COLOR)) {
+				return false;
+			}
+		}
+		if (_buffer.get_channel_depth(VoxelBuffer::CHANNEL_LIGHT_COLOR) != VoxelBuffer::DEPTH_16_BIT) {
+			return false;
+		}
+		_buffer.decompress_channel(VoxelBuffer::CHANNEL_LIGHT_COLOR);
+		return _buffer.get_channel_data(VoxelBuffer::CHANNEL_LIGHT_COLOR, _light_color_data);
 	}
 
 	inline size_t get_flat_index(int lx, int ly, int lz) const {
@@ -202,6 +238,49 @@ public:
 		set_light_fast(pos.x - _offset.x, pos.y - _offset.y, pos.z - _offset.z, light);
 	}
 
+	inline uint16_t get_light_color_fast_index(size_t idx) const {
+		return (_light_color_data.data() != nullptr) ? _light_color_data[idx] : 0;
+	}
+
+	inline void set_light_color_fast_index(size_t idx, uint16_t rgb) {
+		if (_light_color_data.data() != nullptr) {
+			_light_color_data[idx] = rgb;
+		}
+	}
+
+	inline uint16_t get_light_color_unchecked(Vector3i pos) override {
+		return get_light_color_fast_index(get_flat_index(pos.x - _offset.x, pos.y - _offset.y, pos.z - _offset.z));
+	}
+
+	inline void set_light_color_unchecked(Vector3i pos, uint16_t rgb) override {
+		set_light_color_fast_index(get_flat_index(pos.x - _offset.x, pos.y - _offset.y, pos.z - _offset.z), rgb);
+	}
+
+	inline uint16_t get_light_color(Vector3i pos) override {
+		const Vector3i local = pos - _offset;
+		if (static_cast<unsigned int>(local.x) >= static_cast<unsigned int>(_size.x) ||
+			static_cast<unsigned int>(local.y) >= static_cast<unsigned int>(_size.y) ||
+			static_cast<unsigned int>(local.z) >= static_cast<unsigned int>(_size.z)) {
+			return 0;
+		}
+		return get_light_color_fast_index(get_flat_index(local.x, local.y, local.z));
+	}
+
+	inline void set_light_color(Vector3i pos, uint16_t rgb) override {
+		const Vector3i local = pos - _offset;
+		if (static_cast<unsigned int>(local.x) >= static_cast<unsigned int>(_size.x) ||
+			static_cast<unsigned int>(local.y) >= static_cast<unsigned int>(_size.y) ||
+			static_cast<unsigned int>(local.z) >= static_cast<unsigned int>(_size.z)) {
+			return;
+		}
+		if (_light_color_data.data() == nullptr && rgb == 0) {
+			return;
+		}
+		if (ensure_light_color_storage()) {
+			set_light_color_fast_index(get_flat_index(local.x, local.y, local.z), rgb);
+		}
+	}
+
 	inline uint16_t get_type(Vector3i pos) override {
 		const Vector3i local = pos - _offset;
 		if (static_cast<unsigned int>(local.x) >= static_cast<unsigned int>(_size.x) ||
@@ -262,6 +341,7 @@ private:
 	int _stride_y = 1;
 	int _stride_z = 0;
 	Span<uint8_t> _light_data;
+	Span<uint16_t> _light_color_data;
 	Span<const uint16_t> _types_16;
 	Span<const uint8_t> _types_8;
 	Span<const uint32_t> _types_32;
@@ -279,10 +359,20 @@ public:
 		uint8_t level;
 	};
 
+	struct ColorLightNode {
+		Vector3i pos;
+		uint16_t rgb;
+	};
+
 	// 1. Blocklight propagation and removal
 	void add_block_light(IVoxelLightAccessor &accessor, Vector3i pos, uint8_t emission);
 	void remove_block_light(IVoxelLightAccessor &accessor, Vector3i pos, uint8_t old_level);
 	void propagate_block_light(IVoxelLightAccessor &accessor);
+
+	// 1b. Colored RGB blocklight propagation and removal (RGB444 in CHANNEL_LIGHT_COLOR)
+	void add_block_light_color(IVoxelLightAccessor &accessor, Vector3i pos, uint16_t rgb);
+	void remove_block_light_color(IVoxelLightAccessor &accessor, Vector3i pos, uint16_t old_rgb);
+	void propagate_block_light_color(IVoxelLightAccessor &accessor);
 
 	// 2. Sunlight propagation and removal
 	void add_sun_light(IVoxelLightAccessor &accessor, Vector3i pos, uint8_t level);
@@ -321,11 +411,21 @@ public:
 		return 0;
 	}
 
+	inline uint16_t get_emission_rgb(const blocky::BakedLibrary *lib, uint16_t type, uint8_t variant = 0) const {
+		if (lib != nullptr && lib->has_model(type)) {
+			return lib->get_model(type, variant).light_emission_rgb;
+		}
+		return 0;
+	}
+
 	void clear_queues();
 
 private:
 	FastQueue<LightNode> _block_propagate_queue;
 	FastQueue<LightNode> _block_remove_queue;
+
+	FastQueue<ColorLightNode> _color_propagate_queue;
+	FastQueue<ColorLightNode> _color_remove_queue;
 
 	FastQueue<LightNode> _sun_propagate_queue;
 	FastQueue<LightNode> _sun_remove_queue;

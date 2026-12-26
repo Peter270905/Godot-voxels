@@ -44,6 +44,21 @@ public:
 
 	bool has_stepped_up() const;
 
+	uint32_t get_overlapping_tags_mask() const {
+		return _overlapping_tags_mask;
+	}
+
+	uint32_t get_colliding_tags_mask() const {
+		return _colliding_tags_mask;
+	}
+
+	uint32_t get_tags_mask_in_aabb(
+			const AABB aabb_world,
+			const VoxelData &terrain_data,
+			const Transform3D &terrain_transform,
+			const VoxelMesher &mesher
+	) const;
+
 private:
 #if defined(ZN_GODOT)
 	Vector3 _b_get_motion(Vector3 p_pos, Vector3 p_motion, AABB p_aabb, Node *p_terrain_node);
@@ -53,6 +68,7 @@ private:
 #endif
 
 	bool _b_intersects(AABB p_aabb, Object *p_terrain_node) const;
+	uint32_t _b_get_tags_mask_in_aabb(AABB p_aabb, Object *p_terrain_node) const;
 
 	static void _bind_methods();
 
@@ -63,6 +79,8 @@ private:
 
 	// States
 	bool _has_stepped_up = false;
+	uint32_t _overlapping_tags_mask = 0;
+	uint32_t _colliding_tags_mask = 0;
 };
 
 } // namespace zylann::voxel

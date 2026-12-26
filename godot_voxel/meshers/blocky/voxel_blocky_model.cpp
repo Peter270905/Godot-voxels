@@ -1,4 +1,5 @@
 #include "voxel_blocky_model.h"
+#include "../../storage/voxel_light.h"
 #include "../../util/containers/container_funcs.h"
 #include "../../util/godot/classes/array_mesh.h"
 #include "../../util/godot/classes/base_material_3d.h"
@@ -225,6 +226,19 @@ int VoxelBlockyModel::get_light_filter() const {
 	return _light_filter;
 }
 
+void VoxelBlockyModel::set_light_emission_color(Color color) {
+	_light_emission_color = Color(
+			math::clamp(color.r, 0.0f, 1.0f),
+			math::clamp(color.g, 0.0f, 1.0f),
+			math::clamp(color.b, 0.0f, 1.0f),
+			1.0f
+	);
+}
+
+Color VoxelBlockyModel::get_light_emission_color() const {
+	return _light_emission_color;
+}
+
 void VoxelBlockyModel::set_texture_layer(int layer) {
 	_texture_layer = layer;
 }
@@ -272,6 +286,7 @@ static uint32_t hash_pipe_group_fnv1a(const String &s) {
 }
 
 void VoxelBlockyModel::set_surface_count(unsigned int new_count) {
+	new_count = math::min(static_cast<uint32_t>(new_count), MAX_SURFACES);
 	if (new_count != _surface_count) {
 		_surface_count = new_count;
 #ifdef TOOLS_ENABLED
@@ -302,6 +317,14 @@ void VoxelBlockyModel::bake(blocky::ModelBakingContext &ctx) const {
 	baked_data.lod_skirts = _lod_skirts;
 	baked_data.light_emission = _light_emission;
 	baked_data.light_filter = _light_filter;
+	if (_light_emission > 0) {
+		const uint8_t r = static_cast<uint8_t>(math::clamp(int(Math::round(_light_emission_color.r * _light_emission)), 0, 15));
+		const uint8_t g = static_cast<uint8_t>(math::clamp(int(Math::round(_light_emission_color.g * _light_emission)), 0, 15));
+		const uint8_t b = static_cast<uint8_t>(math::clamp(int(Math::round(_light_emission_color.b * _light_emission)), 0, 15));
+		baked_data.light_emission_rgb = VoxelLightColor::pack(r, g, b);
+	} else {
+		baked_data.light_emission_rgb = 0;
+	}
 	baked_data.texture_layer = _texture_layer;
 	baked_data.pipe_group_hash = hash_pipe_group_fnv1a(_pipe_group);
 	baked_data.pipe_acceptor_hash = hash_pipe_group_fnv1a(_pipe_acceptor_group);
@@ -425,6 +448,7 @@ void VoxelBlockyModel::copy_base_properties_from(const VoxelBlockyModel &src) {
 	_collision_mask = src._collision_mask;
 	_light_emission = src._light_emission;
 	_light_filter = src._light_filter;
+	_light_emission_color = src._light_emission_color;
 	_texture_layer = src._texture_layer;
 	_pipe_group = src._pipe_group;
 	_pipe_acceptor_group = src._pipe_acceptor_group;
@@ -725,6 +749,10 @@ void VoxelBlockyModel::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_light_emission"), &VoxelBlockyModel::get_light_emission);
 	ClassDB::bind_method(D_METHOD("set_light_filter", "filter"), &VoxelBlockyModel::set_light_filter);
 	ClassDB::bind_method(D_METHOD("get_light_filter"), &VoxelBlockyModel::get_light_filter);
+	ClassDB::bind_method(
+			D_METHOD("set_light_emission_color", "color"), &VoxelBlockyModel::set_light_emission_color
+	);
+	ClassDB::bind_method(D_METHOD("get_light_emission_color"), &VoxelBlockyModel::get_light_emission_color);
 
 	ClassDB::bind_method(D_METHOD("set_texture_layer", "layer"), &VoxelBlockyModel::set_texture_layer);
 	ClassDB::bind_method(D_METHOD("get_texture_layer"), &VoxelBlockyModel::get_texture_layer);
@@ -746,6 +774,7 @@ void VoxelBlockyModel::_bind_methods() {
 
 	ADD_GROUP("Light", "");
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "light_emission", PROPERTY_HINT_RANGE, "0,15,1"), "set_light_emission", "get_light_emission");
+	ADD_PROPERTY(PropertyInfo(Variant::COLOR, "light_emission_color", PROPERTY_HINT_COLOR_NO_ALPHA), "set_light_emission_color", "get_light_emission_color");
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "light_filter", PROPERTY_HINT_RANGE, "0,15,1"), "set_light_filter", "get_light_filter");
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "texture_layer"), "set_texture_layer", "get_texture_layer");
 	ADD_GROUP("Pipe connection", "pipe_");

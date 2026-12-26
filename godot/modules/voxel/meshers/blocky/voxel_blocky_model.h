@@ -100,6 +100,9 @@ public:
 	void set_light_filter(int filter);
 	int get_light_filter() const;
 
+	void set_light_emission_color(Color color);
+	Color get_light_emission_color() const;
+
 	void set_texture_layer(int layer);
 	int get_texture_layer() const;
 
@@ -213,6 +216,7 @@ private:
 
 	uint8_t _light_emission = 0;
 	uint8_t _light_filter = 15;
+	Color _light_emission_color = Color(1.0f, 1.0f, 1.0f, 1.0f);
 
 	int32_t _texture_layer = -1;
 	String _pipe_group;

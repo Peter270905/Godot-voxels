@@ -87,6 +87,7 @@ public:
 		StdVector<Vector2f> uvs;
 		StdVector<Vector2f> uv2s;
 		StdVector<Color> colors;
+		StdVector<uint8_t> custom0;
 		StdVector<int> indices;
 		StdVector<float> tangents;
 
@@ -96,6 +97,7 @@ public:
 			uvs.clear();
 			uv2s.clear();
 			colors.clear();
+			custom0.clear();
 			indices.clear();
 			tangents.clear();
 		}

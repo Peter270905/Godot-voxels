@@ -199,17 +199,41 @@ bool intersects(Span<const AABB> aabbs, const AABB &box) {
 	return false;
 }
 
+inline uint32_t resolve_type_id(
+		const VoxelData &voxels,
+		const blocky::BakedLibrary &baked_data,
+		const Vector3i pos,
+		const VoxelSingleValue defval
+) {
+	bool has_palette = false;
+	StdString name;
+	uint32_t legacy_id = 0;
+	if (voxels.get_voxel_palette_entry(pos, has_palette, name, legacy_id)) {
+		if (has_palette && !name.empty()) {
+			auto it = baked_data.model_index_by_name.find(name);
+			return (it != baked_data.model_index_by_name.end()) ? it->second : 0;
+		}
+		return legacy_id;
+	}
+	return static_cast<uint32_t>(defval.i);
+}
+
+struct TaggedBox {
+	AABB box;
+	uint32_t tags_mask;
+};
+
 void collect_boxes_blocky(
 		const VoxelData &voxels,
 		const VoxelMesherBlocky &mesher,
 		const Vector3i minp,
 		const Vector3i maxp,
 		const uint32_t collision_mask,
-		StdVector<AABB> &potential_boxes
+		StdVector<AABB> &potential_boxes,
+		StdVector<TaggedBox> *out_tagged_boxes = nullptr
 ) {
 	Ref<VoxelBlockyLibraryBase> library_ref = mesher.get_library();
 	ERR_FAIL_COND_MSG(library_ref.is_null(), "VoxelMesherBlocky has no library assigned");
-	const int channel = VoxelBuffer::CHANNEL_TYPE;
 	const int variant_channel = VoxelBuffer::CHANNEL_VARIANT;
 	VoxelSingleValue defval;
 	defval.i = 0;
@@ -225,7 +249,7 @@ void collect_boxes_blocky(
 	for (i.z = bminp.z; i.z < bmaxp.z; ++i.z) {
 		for (i.y = bminp.y; i.y < bmaxp.y; ++i.y) {
 			for (i.x = bminp.x; i.x < bmaxp.x; ++i.x) {
-				const int type_id = voxels.get_voxel(i, channel, defval).i;
+				const uint32_t type_id = resolve_type_id(voxels, baked_data, i, defval);
 
 				if (baked_data.has_model(type_id)) {
 					uint8_t variant_id = 0;
@@ -242,11 +266,71 @@ void collect_boxes_blocky(
 						AABB world_box = aabb;
 						world_box.position += i;
 						potential_boxes.push_back(world_box);
+						if (out_tagged_boxes != nullptr) {
+							out_tagged_boxes->push_back(TaggedBox{ world_box, model.tags_mask });
+						}
 					}
 				}
 			}
 		}
 	}
+}
+
+uint32_t collect_overlapping_tags_blocky(
+		const VoxelData &voxels,
+		const VoxelMesherBlocky &mesher,
+		const AABB query_box
+) {
+	Ref<VoxelBlockyLibraryBase> library_ref = mesher.get_library();
+	ERR_FAIL_COND_V_MSG(library_ref.is_null(), 0, "VoxelMesherBlocky has no library assigned");
+	const int variant_channel = VoxelBuffer::CHANNEL_VARIANT;
+	VoxelSingleValue defval;
+	defval.i = 0;
+
+	const blocky::BakedLibrary &baked_data = library_ref->get_baked_data();
+
+	const Vector3i minp = math::floor_to_int(query_box.position);
+	const Vector3i maxp = math::ceil_to_int(query_box.position + query_box.size);
+	const Vector3i bminp = minp - baked_data.collision_box_extra_max;
+	const Vector3i bmaxp = maxp + baked_data.collision_box_extra_min;
+
+	uint32_t tags_mask = 0;
+	Vector3i i = bminp;
+
+	for (i.z = bminp.z; i.z < bmaxp.z; ++i.z) {
+		for (i.y = bminp.y; i.y < bmaxp.y; ++i.y) {
+			for (i.x = bminp.x; i.x < bmaxp.x; ++i.x) {
+				const uint32_t type_id = resolve_type_id(voxels, baked_data, i, defval);
+				if (type_id == 0 || !baked_data.has_model(type_id)) {
+					continue;
+				}
+				uint8_t variant_id = 0;
+				if (baked_data.models[type_id].has_variants) {
+					variant_id = static_cast<uint8_t>(voxels.get_voxel(i, variant_channel, defval).i);
+				}
+				const blocky::BakedModel &model = baked_data.get_model(type_id, variant_id);
+				if (model.empty || model.tags_mask == 0) {
+					continue;
+				}
+				if (model.box_collision_aabbs.empty()) {
+					if (AABB(i, Vector3(1, 1, 1)).intersects(query_box)) {
+						tags_mask |= model.tags_mask;
+					}
+				} else {
+					for (const AABB &aabb : model.box_collision_aabbs) {
+						AABB world_box = aabb;
+						world_box.position += i;
+						if (world_box.intersects(query_box)) {
+							tags_mask |= model.tags_mask;
+							break;
+						}
+					}
+				}
+			}
+		}
+	}
+
+	return tags_mask;
 }
 
 void collect_boxes_cubes(
@@ -279,7 +363,8 @@ void collect_boxes(
 		const VoxelMesher &mesher,
 		const AABB query_box,
 		const uint32_t collision_nask,
-		StdVector<AABB> &potential_boxes
+		StdVector<AABB> &potential_boxes,
+		StdVector<TaggedBox> *out_tagged_boxes = nullptr
 ) {
 	ZN_PROFILE_SCOPE();
 
@@ -288,7 +373,7 @@ void collect_boxes(
 
 	const VoxelMesherBlocky *mesher_blocky = Object::cast_to<VoxelMesherBlocky>(&mesher);
 	if (mesher_blocky != nullptr) {
-		collect_boxes_blocky(voxels, *mesher_blocky, minp, maxp, collision_nask, potential_boxes);
+		collect_boxes_blocky(voxels, *mesher_blocky, minp, maxp, collision_nask, potential_boxes, out_tagged_boxes);
 		return;
 	}
 
@@ -329,18 +414,23 @@ Vector3 VoxelBoxMover::get_motion(
 
 	// TODO Candidate for temp allocator
 	static thread_local StdVector<AABB> s_colliding_boxes;
+	static thread_local StdVector<TaggedBox> s_tagged_boxes;
 	StdVector<AABB> &potential_boxes = s_colliding_boxes;
+	StdVector<TaggedBox> &tagged_boxes = s_tagged_boxes;
 	potential_boxes.clear();
+	tagged_boxes.clear();
 
 	// Collect potential collisions with the terrain (broad phase)
 	// TODO If motion is really big, we may want something more optimal or reject it
-	collect_boxes(terrain_data, mesher, expanded_box, _collision_mask, potential_boxes);
+	collect_boxes(terrain_data, mesher, expanded_box, _collision_mask, potential_boxes, &tagged_boxes);
 
 	const real_t margin = 0.001;
 	const Vector3 slided_motion1 = zylann::voxel::get_motion(box, input_motion, to_span(potential_boxes), margin);
 	Vector3 final_motion = slided_motion1;
 
 	_has_stepped_up = false;
+	_overlapping_tags_mask = 0;
+	_colliding_tags_mask = 0;
 
 	const real_t motion_diff_epsilon = 0.005;
 
@@ -400,6 +490,19 @@ Vector3 VoxelBoxMover::get_motion(
 			final_motion = slided_motion2;
 			_has_stepped_up = true;
 		}
+	}
+
+	const AABB final_box(box.position + final_motion, box.size);
+	const AABB contact_box = final_box.grow(margin * 2.0f);
+	for (const TaggedBox &tb : tagged_boxes) {
+		if (tb.box.intersects(contact_box)) {
+			_colliding_tags_mask |= tb.tags_mask;
+		}
+	}
+
+	const VoxelMesherBlocky *mesher_blocky = Object::cast_to<VoxelMesherBlocky>(&mesher);
+	if (mesher_blocky != nullptr) {
+		_overlapping_tags_mask = collect_overlapping_tags_blocky(terrain_data, *mesher_blocky, final_box);
 	}
 
 	// Switch back to world
@@ -482,9 +585,41 @@ bool VoxelBoxMover::_b_intersects(AABB p_aabb, Object *p_terrain_node) const {
 	return intersects(p_aabb, terrain->get_storage(), terrain->get_global_transform(), **mesher);
 }
 
+uint32_t VoxelBoxMover::get_tags_mask_in_aabb(
+		const AABB aabb_world,
+		const VoxelData &terrain_data,
+		const Transform3D &terrain_transform,
+		const VoxelMesher &mesher
+) const {
+	ZN_PROFILE_SCOPE();
+
+	const VoxelMesherBlocky *mesher_blocky = Object::cast_to<VoxelMesherBlocky>(&mesher);
+	if (mesher_blocky == nullptr) {
+		return 0;
+	}
+
+	const Transform3D to_local = terrain_transform.affine_inverse();
+	const AABB aabb = to_local.xform(aabb_world);
+	return collect_overlapping_tags_blocky(terrain_data, *mesher_blocky, aabb);
+}
+
+uint32_t VoxelBoxMover::_b_get_tags_mask_in_aabb(AABB p_aabb, Object *p_terrain_node) const {
+	ERR_FAIL_COND_V(p_terrain_node == nullptr, 0);
+	VoxelNode *terrain = Object::cast_to<VoxelNode>(p_terrain_node);
+	ERR_FAIL_COND_V(terrain == nullptr, 0);
+
+	Ref<VoxelMesher> mesher = terrain->get_mesher();
+	ERR_FAIL_COND_V(mesher.is_null(), 0);
+
+	return get_tags_mask_in_aabb(p_aabb, terrain->get_storage(), terrain->get_global_transform(), **mesher);
+}
+
 void VoxelBoxMover::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_motion", "pos", "motion", "aabb", "terrain"), &VoxelBoxMover::_b_get_motion);
 	ClassDB::bind_method(D_METHOD("intersects", "aabb", "terrain"), &VoxelBoxMover::_b_intersects);
+	ClassDB::bind_method(
+			D_METHOD("get_tags_mask_in_aabb", "aabb", "terrain"), &VoxelBoxMover::_b_get_tags_mask_in_aabb
+	);
 
 	ClassDB::bind_method(D_METHOD("set_collision_mask", "mask"), &VoxelBoxMover::set_collision_mask);
 	ClassDB::bind_method(D_METHOD("get_collision_mask"), &VoxelBoxMover::get_collision_mask);
@@ -496,6 +631,8 @@ void VoxelBoxMover::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_max_step_height"), &VoxelBoxMover::get_max_step_height);
 
 	ClassDB::bind_method(D_METHOD("has_stepped_up"), &VoxelBoxMover::has_stepped_up);
+	ClassDB::bind_method(D_METHOD("get_overlapping_tags_mask"), &VoxelBoxMover::get_overlapping_tags_mask);
+	ClassDB::bind_method(D_METHOD("get_colliding_tags_mask"), &VoxelBoxMover::get_colliding_tags_mask);
 }
 
 } // namespace zylann::voxel

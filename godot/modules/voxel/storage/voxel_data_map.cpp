@@ -221,7 +221,14 @@ void VoxelDataMap::copy(
 					const VoxelBuffer &src_buffer = block->get_voxels_const();
 
 					for (const uint8_t channel : channels) {
-						dst_buffer.set_channel_depth(channel, src_buffer.get_channel_depth(channel));
+						if (channel == VoxelBuffer::CHANNEL_LIGHT_COLOR) {
+							if (src_buffer.get_channel_depth(channel) == VoxelBuffer::DEPTH_16_BIT &&
+								dst_buffer.get_channel_depth(channel) == VoxelBuffer::DEPTH_8_BIT) {
+								dst_buffer.upgrade_channel_8_to_16(channel);
+							}
+						} else {
+							dst_buffer.set_channel_depth(channel, src_buffer.get_channel_depth(channel));
+						}
 						// Note: copy_from takes care of clamping the area if it's on an edge
 						dst_buffer.copy_channel_from(
 								src_buffer, min_pos - src_block_origin, src_buffer.get_size(), Vector3i(), channel

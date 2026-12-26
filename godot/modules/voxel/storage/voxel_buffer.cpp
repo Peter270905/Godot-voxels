@@ -612,6 +612,13 @@ void VoxelBuffer::copy_channel_from(const VoxelBuffer &other, unsigned int chann
 			}
 			channel.depth = other_channel.depth;
 		}
+	} else if (channel_index == CHANNEL_LIGHT_COLOR) {
+		if (channel.depth != other_channel.depth) {
+			if (channel.compression != COMPRESSION_UNIFORM) {
+				delete_channel(channel_index);
+			}
+			channel.depth = other_channel.depth;
+		}
 	} else {
 		ZN_ASSERT_RETURN(other_channel.depth == channel.depth);
 	}
@@ -663,6 +670,43 @@ void VoxelBuffer::copy_channel_from(
 
 	Channel &channel = _channels[channel_index];
 	const Channel &other_channel = other._channels[channel_index];
+
+	if (channel_index == CHANNEL_LIGHT_COLOR && other_channel.depth != channel.depth) {
+		if (channel.depth == DEPTH_8_BIT && other_channel.depth == DEPTH_16_BIT) {
+			ZN_ASSERT_RETURN(upgrade_channel_8_to_16(channel_index));
+		} else if (channel.depth == DEPTH_16_BIT && other_channel.depth == DEPTH_8_BIT) {
+			if (channel.compression == COMPRESSION_UNIFORM && other_channel.compression == COMPRESSION_UNIFORM &&
+				channel.defval == other_channel.defval) {
+				return;
+			}
+			Vector3iUtil::sort_min_max(src_min, src_max);
+			clip_copy_region(src_min, src_max, other._size, dst_min, _size);
+			const Vector3i area_size = src_max - src_min;
+			if (area_size.x <= 0 || area_size.y <= 0 || area_size.z <= 0) {
+				return;
+			}
+			if (other_channel.compression == COMPRESSION_UNIFORM) {
+				if (channel.compression != COMPRESSION_UNIFORM || channel.defval != other_channel.defval) {
+					fill_area(other_channel.defval, dst_min, dst_min + area_size, channel_index);
+				}
+				return;
+			}
+			if (channel.compression == COMPRESSION_UNIFORM) {
+				ZN_ASSERT_RETURN(create_channel(channel_index, channel.defval));
+			}
+			for (int z = 0; z < area_size.z; ++z) {
+				for (int x = 0; x < area_size.x; ++x) {
+					for (int y = 0; y < area_size.y; ++y) {
+						const uint64_t v = other.get_voxel(
+								src_min.x + x, src_min.y + y, src_min.z + z, channel_index
+						);
+						set_voxel(v, dst_min.x + x, dst_min.y + y, dst_min.z + z, channel_index);
+					}
+				}
+			}
+			return;
+		}
+	}
 
 	ZN_ASSERT_RETURN(other_channel.depth == channel.depth);
 

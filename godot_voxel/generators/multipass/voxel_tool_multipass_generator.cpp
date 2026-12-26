@@ -232,6 +232,184 @@ Vector3i VoxelToolMultipassGenerator::get_main_area_max() const {
 	return (_pass_input.main_block_position + Vector3i(1, _pass_input.grid_size.y, 1)) << _block_size_po2;
 }
 
+void VoxelToolMultipassGenerator::set_voxel_with_variant(Vector3i pos, uint64_t type_id, uint8_t variant_id) {
+	Vector3i rpos;
+	Block *block = get_block_and_relative_position(pos, rpos);
+	if (block == nullptr) {
+		return;
+	}
+	block->voxels.set_voxel(type_id, rpos, VoxelBuffer::CHANNEL_TYPE);
+	block->voxels.set_voxel(variant_id, rpos, VoxelBuffer::CHANNEL_VARIANT);
+}
+
+void VoxelToolMultipassGenerator::fill_box_with_variant(
+		Vector3i box_min,
+		Vector3i box_max,
+		uint64_t type_id,
+		uint8_t variant_id
+) {
+	ZN_PROFILE_SCOPE();
+	const Vector3i lo(
+			math::min(box_min.x, box_max.x),
+			math::min(box_min.y, box_max.y),
+			math::min(box_min.z, box_max.z)
+	);
+	const Vector3i hi(
+			math::max(box_min.x, box_max.x),
+			math::max(box_min.y, box_max.y),
+			math::max(box_min.z, box_max.z)
+	);
+	const Box3i req_box(lo, hi - lo + Vector3i(1, 1, 1));
+	const Box3i clipped = req_box.clipped(_editable_voxel_box);
+	if (clipped.is_empty()) {
+		return;
+	}
+
+	const int bs = _pass_input.block_size;
+	const Box3i bmin_box = clipped.downscaled(bs);
+	bmin_box.for_each_cell([&](Vector3i bpos) {
+		const Vector3i rbpos = bpos - _pass_input.grid_origin;
+		const Vector3i gs = _pass_input.grid_size;
+		if (rbpos.x < 0 || rbpos.y < 0 || rbpos.z < 0 || rbpos.x >= gs.x || rbpos.y >= gs.y || rbpos.z >= gs.z) {
+			return;
+		}
+		const unsigned int loc = Vector3iUtil::get_zxy_index(rbpos, gs);
+		Block *block = _pass_input.grid[loc];
+		if (block == nullptr) {
+			return;
+		}
+		const Vector3i block_origin = bpos << _block_size_po2;
+		Box3i local_box = clipped.clipped(Box3i(block_origin, Vector3iUtil::create(bs)));
+		local_box.position -= block_origin;
+		const Vector3i local_max = local_box.position + local_box.size;
+		block->voxels.fill_area(type_id, local_box.position, local_max, VoxelBuffer::CHANNEL_TYPE);
+		block->voxels.fill_area(variant_id, local_box.position, local_max, VoxelBuffer::CHANNEL_VARIANT);
+	});
+}
+
+void VoxelToolMultipassGenerator::paste_structure(
+		Vector3i pos,
+		Ref<godot::VoxelBuffer> p_src,
+		uint8_t channels_mask,
+		bool skip_air,
+		bool only_replace_air
+) {
+	ZN_PROFILE_SCOPE();
+	ZN_ASSERT_RETURN(p_src.is_valid());
+	const VoxelBuffer &src = p_src->get_buffer();
+	const Vector3i src_size = src.get_size();
+	if (src_size.x <= 0 || src_size.y <= 0 || src_size.z <= 0) {
+		return;
+	}
+
+	const Box3i dst_req(pos, src_size);
+	const Box3i clipped = dst_req.clipped(_editable_voxel_box);
+	if (clipped.is_empty()) {
+		return;
+	}
+
+	const bool src_has_palette = src.has_block_palette();
+	const StdVector<VoxelBuffer::PaletteEntry> &src_pal = src.get_block_palette();
+	const bool copy_type = (channels_mask & (1 << VoxelBuffer::CHANNEL_TYPE)) != 0;
+	const bool copy_variant = (channels_mask & (1 << VoxelBuffer::CHANNEL_VARIANT)) != 0;
+
+	const SmallVector<uint8_t, VoxelBuffer::MAX_CHANNELS> extra_channels =
+			VoxelBuffer::mask_to_channels_list(
+					channels_mask & ~((1 << VoxelBuffer::CHANNEL_TYPE) | (1 << VoxelBuffer::CHANNEL_VARIANT))
+			);
+
+	static thread_local StdVector<uint32_t> s_pal_remap;
+
+	const int bs = _pass_input.block_size;
+	const Box3i block_box = clipped.downscaled(bs);
+	block_box.for_each_cell([&](Vector3i bpos) {
+		const Vector3i rbpos = bpos - _pass_input.grid_origin;
+		const Vector3i gs = _pass_input.grid_size;
+		if (rbpos.x < 0 || rbpos.y < 0 || rbpos.z < 0 || rbpos.x >= gs.x || rbpos.y >= gs.y || rbpos.z >= gs.z) {
+			return;
+		}
+		const unsigned int loc = Vector3iUtil::get_zxy_index(rbpos, gs);
+		Block *block = _pass_input.grid[loc];
+		if (block == nullptr) {
+			return;
+		}
+
+		VoxelBuffer &dst = block->voxels;
+		const Vector3i block_origin = bpos << _block_size_po2;
+		const Box3i dst_world_box = clipped.clipped(Box3i(block_origin, Vector3iUtil::create(bs)));
+		const Vector3i dst_min = dst_world_box.position - block_origin;
+		const Vector3i dst_max = dst_min + dst_world_box.size;
+		const Vector3i src_offset = dst_world_box.position - pos;
+
+		const bool dst_has_palette = dst.has_block_palette();
+		bool use_remap = false;
+		if (copy_type && (src_has_palette || dst_has_palette)) {
+			if (src_has_palette) {
+				dst.ensure_block_palette();
+				s_pal_remap.resize(src_pal.size());
+				s_pal_remap[0] = 0;
+				for (size_t i = 1; i < src_pal.size(); ++i) {
+					s_pal_remap[i] = dst.get_or_allocate_palette_entry(src_pal[i]);
+				}
+				use_remap = true;
+			}
+		}
+
+		for (int z = dst_min.z; z < dst_max.z; ++z) {
+			const int sz = src_offset.z + (z - dst_min.z);
+			for (int x = dst_min.x; x < dst_max.x; ++x) {
+				const int sx = src_offset.x + (x - dst_min.x);
+				for (int y = dst_min.y; y < dst_max.y; ++y) {
+					const int sy = src_offset.y + (y - dst_min.y);
+					const uint64_t src_type_raw = src.get_voxel(sx, sy, sz, VoxelBuffer::CHANNEL_TYPE);
+					if (skip_air && src_type_raw == 0) {
+						continue;
+					}
+					if (only_replace_air) {
+						if (dst.get_voxel(x, y, z, VoxelBuffer::CHANNEL_TYPE) != 0) {
+							continue;
+						}
+					}
+					if (copy_type) {
+						uint64_t dst_type = src_type_raw;
+						if (use_remap) {
+							dst_type = (src_type_raw < s_pal_remap.size()) ? s_pal_remap[src_type_raw] : 0;
+						} else if (dst.has_block_palette() && src_type_raw != 0) {
+							VoxelBuffer::PaletteEntry entry;
+							entry.legacy_id = static_cast<uint32_t>(src_type_raw);
+							dst_type = dst.get_or_allocate_palette_entry(entry);
+						}
+						dst.set_voxel(dst_type, x, y, z, VoxelBuffer::CHANNEL_TYPE);
+					}
+					if (copy_variant) {
+						dst.set_voxel(
+								src.get_voxel(sx, sy, sz, VoxelBuffer::CHANNEL_VARIANT),
+								x, y, z,
+								VoxelBuffer::CHANNEL_VARIANT
+						);
+					}
+					for (uint8_t ch : extra_channels) {
+						dst.set_voxel(src.get_voxel(sx, sy, sz, ch), x, y, z, ch);
+					}
+				}
+			}
+		}
+	});
+}
+
+void VoxelToolMultipassGenerator::_b_set_voxel_with_variant(Vector3i pos, int64_t type_id, int variant_id) {
+	set_voxel_with_variant(pos, static_cast<uint64_t>(type_id), static_cast<uint8_t>(variant_id));
+}
+
+void VoxelToolMultipassGenerator::_b_fill_box_with_variant(
+		Vector3i box_min,
+		Vector3i box_max,
+		int64_t type_id,
+		int variant_id
+) {
+	fill_box_with_variant(box_min, box_max, static_cast<uint64_t>(type_id), static_cast<uint8_t>(variant_id));
+}
+
 void VoxelToolMultipassGenerator::do_path(Span<const Vector3> positions, Span<const float> radii) {
 	struct GridAccess {
 		PassInput *pass_input;
@@ -317,6 +495,23 @@ void VoxelToolMultipassGenerator::_bind_methods() {
 
 	ClassDB::bind_method(D_METHOD("get_main_area_min"), &VoxelToolMultipassGenerator::get_main_area_min);
 	ClassDB::bind_method(D_METHOD("get_main_area_max"), &VoxelToolMultipassGenerator::get_main_area_max);
+
+	ClassDB::bind_method(
+			D_METHOD("set_voxel_with_variant", "pos", "type_id", "variant_id"),
+			&VoxelToolMultipassGenerator::_b_set_voxel_with_variant,
+			DEFVAL(0)
+	);
+	ClassDB::bind_method(
+			D_METHOD("fill_box_with_variant", "box_min", "box_max", "type_id", "variant_id"),
+			&VoxelToolMultipassGenerator::_b_fill_box_with_variant,
+			DEFVAL(0)
+	);
+	ClassDB::bind_method(
+			D_METHOD("paste_structure", "pos", "voxels", "channels_mask", "skip_air", "only_replace_air"),
+			&VoxelToolMultipassGenerator::paste_structure,
+			DEFVAL(true),
+			DEFVAL(false)
+	);
 
 	// ClassDB::bind_static_method(VoxelToolMultipassGenerator::get_class_static(),
 	// 		D_METHOD("create_offline", "grid_origin_blocks", "grid_size_blocks", "main_block_position",

@@ -16,6 +16,8 @@ static const Vector3i NEIGHBORS[6] = {
 void VoxelLightEngine::clear_queues() {
 	_block_propagate_queue.clear();
 	_block_remove_queue.clear();
+	_color_propagate_queue.clear();
+	_color_remove_queue.clear();
 	_sun_propagate_queue.clear();
 	_sun_remove_queue.clear();
 }
@@ -61,6 +63,64 @@ inline void propagate_block_light_template(
 			if (new_light > cur_block_light) {
 				accessor.set_light_unchecked(npos, VoxelLight::set_block(cur_packed, new_light));
 				queue.push({ npos, new_light });
+			}
+		}
+	}
+}
+
+template <typename TAccessor>
+inline void propagate_block_light_color_template(
+		TAccessor &accessor, FastQueue<VoxelLightEngine::ColorLightNode> &queue, const VoxelLightEngine *engine) {
+	const blocky::BakedLibrary *lib = accessor.get_library();
+
+	while (!queue.empty()) {
+		const VoxelLightEngine::ColorLightNode node = queue.front();
+		queue.pop();
+
+		const uint8_t nr = VoxelLightColor::get_r(node.rgb);
+		const uint8_t ng = VoxelLightColor::get_g(node.rgb);
+		const uint8_t nb = VoxelLightColor::get_b(node.rgb);
+		if (nr <= 1 && ng <= 1 && nb <= 1) {
+			continue;
+		}
+
+		for (int i = 0; i < 6; ++i) {
+			const Vector3i npos = node.pos + NEIGHBORS[i];
+			if (!accessor.is_valid_pos(npos)) {
+				continue;
+			}
+
+			const uint16_t ntype = accessor.get_type_unchecked(npos);
+			const uint8_t filter = engine->get_filter(lib, ntype);
+			if (filter >= 15) {
+				continue;
+			}
+
+			const uint8_t attenuation = (filter < 1) ? 1 : filter;
+			const uint8_t pr = (nr > attenuation) ? (nr - attenuation) : 0;
+			const uint8_t pg = (ng > attenuation) ? (ng - attenuation) : 0;
+			const uint8_t pb = (nb > attenuation) ? (nb - attenuation) : 0;
+			if (pr == 0 && pg == 0 && pb == 0) {
+				continue;
+			}
+
+			const uint16_t cur_rgb = accessor.get_light_color_unchecked(npos);
+			const uint8_t cr = VoxelLightColor::get_r(cur_rgb);
+			const uint8_t cg = VoxelLightColor::get_g(cur_rgb);
+			const uint8_t cb = VoxelLightColor::get_b(cur_rgb);
+
+			const uint8_t out_r = (pr > cr) ? pr : cr;
+			const uint8_t out_g = (pg > cg) ? pg : cg;
+			const uint8_t out_b = (pb > cb) ? pb : cb;
+
+			if (out_r != cr || out_g != cg || out_b != cb) {
+				const uint16_t packed = VoxelLightColor::pack(out_r, out_g, out_b);
+				accessor.set_light_color_unchecked(npos, packed);
+				queue.push({ npos, VoxelLightColor::pack(
+						(pr > cr) ? pr : 0,
+						(pg > cg) ? pg : 0,
+						(pb > cb) ? pb : 0
+				) });
 			}
 		}
 	}
@@ -170,6 +230,97 @@ void VoxelLightEngine::remove_block_light(IVoxelLightAccessor &accessor, Vector3
 }
 
 // -------------------------------------------------------------------------------------------------
+// Colored RGB Block Light (RGB444 in CHANNEL_LIGHT_COLOR)
+// -------------------------------------------------------------------------------------------------
+
+void VoxelLightEngine::add_block_light_color(IVoxelLightAccessor &accessor, Vector3i pos, uint16_t rgb) {
+	if (rgb == 0 || !accessor.is_valid_pos(pos)) {
+		return;
+	}
+	if (!accessor.ensure_light_color_storage()) {
+		return;
+	}
+	const uint16_t cur_rgb = accessor.get_light_color(pos);
+	const uint8_t out_r = math::max(VoxelLightColor::get_r(cur_rgb), VoxelLightColor::get_r(rgb));
+	const uint8_t out_g = math::max(VoxelLightColor::get_g(cur_rgb), VoxelLightColor::get_g(rgb));
+	const uint8_t out_b = math::max(VoxelLightColor::get_b(cur_rgb), VoxelLightColor::get_b(rgb));
+	const uint16_t packed = VoxelLightColor::pack(out_r, out_g, out_b);
+	accessor.set_light_color(pos, packed);
+	_color_propagate_queue.push({ pos, rgb });
+	propagate_block_light_color(accessor);
+}
+
+void VoxelLightEngine::propagate_block_light_color(IVoxelLightAccessor &accessor) {
+	propagate_block_light_color_template(accessor, _color_propagate_queue, this);
+}
+
+void VoxelLightEngine::remove_block_light_color(IVoxelLightAccessor &accessor, Vector3i pos, uint16_t old_rgb) {
+	if (old_rgb == 0 || !accessor.is_valid_pos(pos)) {
+		return;
+	}
+
+	_color_remove_queue.push({ pos, old_rgb });
+	accessor.set_light_color(pos, 0);
+
+	while (!_color_remove_queue.empty()) {
+		const ColorLightNode node = _color_remove_queue.front();
+		_color_remove_queue.pop();
+
+		const uint8_t nr = VoxelLightColor::get_r(node.rgb);
+		const uint8_t ng = VoxelLightColor::get_g(node.rgb);
+		const uint8_t nb = VoxelLightColor::get_b(node.rgb);
+
+		for (int i = 0; i < 6; ++i) {
+			const Vector3i npos = node.pos + NEIGHBORS[i];
+			if (!accessor.is_valid_pos(npos)) {
+				continue;
+			}
+
+			const uint16_t cur_rgb = accessor.get_light_color(npos);
+			if (cur_rgb == 0) {
+				continue;
+			}
+			const uint8_t cr = VoxelLightColor::get_r(cur_rgb);
+			const uint8_t cg = VoxelLightColor::get_g(cur_rgb);
+			const uint8_t cb = VoxelLightColor::get_b(cur_rgb);
+
+			uint8_t rem_r = 0, rem_g = 0, rem_b = 0;
+			uint8_t keep_r = cr, keep_g = cg, keep_b = cb;
+			uint8_t prop_r = 0, prop_g = 0, prop_b = 0;
+
+			if (cr != 0 && cr < nr) {
+				rem_r = cr;
+				keep_r = 0;
+			} else if (cr >= nr && cr > 0) {
+				prop_r = cr;
+			}
+			if (cg != 0 && cg < ng) {
+				rem_g = cg;
+				keep_g = 0;
+			} else if (cg >= ng && cg > 0) {
+				prop_g = cg;
+			}
+			if (cb != 0 && cb < nb) {
+				rem_b = cb;
+				keep_b = 0;
+			} else if (cb >= nb && cb > 0) {
+				prop_b = cb;
+			}
+
+			if (rem_r != 0 || rem_g != 0 || rem_b != 0) {
+				accessor.set_light_color(npos, VoxelLightColor::pack(keep_r, keep_g, keep_b));
+				_color_remove_queue.push({ npos, VoxelLightColor::pack(rem_r, rem_g, rem_b) });
+			}
+			if (prop_r != 0 || prop_g != 0 || prop_b != 0) {
+				_color_propagate_queue.push({ npos, VoxelLightColor::pack(prop_r, prop_g, prop_b) });
+			}
+		}
+	}
+
+	propagate_block_light_color(accessor);
+}
+
+// -------------------------------------------------------------------------------------------------
 // Sunlight (Sky & Day/Night Spread)
 // -------------------------------------------------------------------------------------------------
 
@@ -250,29 +401,33 @@ void VoxelLightEngine::on_block_placed(IVoxelLightAccessor &accessor, Vector3i p
 	const blocky::BakedLibrary *lib = accessor.get_library();
 	const uint8_t filter = get_filter(lib, new_type);
 	const uint8_t emission = get_emission(lib, new_type, new_variant);
+	const uint16_t emission_rgb = get_emission_rgb(lib, new_type, new_variant);
+	const bool use_color = (lib != nullptr && lib->has_colored_emitters);
 
 	const uint8_t old_packed = accessor.get_light(pos);
 	const uint8_t old_block_light = VoxelLight::get_block(old_packed);
 	const uint8_t old_sun_light = VoxelLight::get_sun(old_packed);
 
-	if (filter >= 15) {
+	if (filter > 0) {
 		if (old_block_light > 0) {
 			remove_block_light(accessor, pos, old_block_light);
 		}
 		if (old_sun_light > 0) {
 			remove_sun_light(accessor, pos, old_sun_light);
 		}
-	} else if (filter > 0) {
-		if (old_block_light > 0) {
-			remove_block_light(accessor, pos, old_block_light);
-		}
-		if (old_sun_light > 0) {
-			remove_sun_light(accessor, pos, old_sun_light);
+		if (use_color) {
+			const uint16_t old_rgb = accessor.get_light_color(pos);
+			if (old_rgb != 0) {
+				remove_block_light_color(accessor, pos, old_rgb);
+			}
 		}
 	}
 
 	if (emission > 0) {
 		add_block_light(accessor, pos, emission);
+		if (use_color && emission_rgb != 0) {
+			add_block_light_color(accessor, pos, emission_rgb);
+		}
 	}
 }
 
@@ -282,9 +437,14 @@ void VoxelLightEngine::on_block_removed(IVoxelLightAccessor &accessor, Vector3i 
 	}
 	const blocky::BakedLibrary *lib = accessor.get_library();
 	const uint8_t old_emission = get_emission(lib, old_type, old_variant);
+	const uint16_t old_emission_rgb = get_emission_rgb(lib, old_type, old_variant);
+	const bool use_color = (lib != nullptr && lib->has_colored_emitters);
 
 	if (old_emission > 0) {
 		remove_block_light(accessor, pos, old_emission);
+		if (use_color && old_emission_rgb != 0) {
+			remove_block_light_color(accessor, pos, old_emission_rgb);
+		}
 	}
 
 	// Sunlight vertical ray check: if block above has sun=15, beam continues straight down
@@ -321,10 +481,19 @@ void VoxelLightEngine::on_block_removed(IVoxelLightAccessor &accessor, Vector3i 
 		if (n_sun > 1) {
 			_sun_propagate_queue.push({ npos, n_sun });
 		}
+		if (use_color) {
+			const uint16_t n_rgb = accessor.get_light_color(npos);
+			if (VoxelLightColor::max_component(n_rgb) > 1) {
+				_color_propagate_queue.push({ npos, n_rgb });
+			}
+		}
 	}
 
 	propagate_block_light(accessor);
 	propagate_sun_light(accessor);
+	if (use_color && !_color_propagate_queue.empty()) {
+		propagate_block_light_color(accessor);
+	}
 }
 
 void VoxelLightEngine::on_variant_changed(
@@ -335,14 +504,23 @@ void VoxelLightEngine::on_variant_changed(
 	const blocky::BakedLibrary *lib = accessor.get_library();
 	const uint8_t old_emission = get_emission(lib, type, old_variant);
 	const uint8_t new_emission = get_emission(lib, type, new_variant);
-	if (old_emission == new_emission) {
+	const uint16_t old_rgb = get_emission_rgb(lib, type, old_variant);
+	const uint16_t new_rgb = get_emission_rgb(lib, type, new_variant);
+	const bool use_color = (lib != nullptr && lib->has_colored_emitters);
+	if (old_emission == new_emission && (!use_color || old_rgb == new_rgb)) {
 		return;
 	}
 	if (old_emission > 0) {
 		remove_block_light(accessor, pos, old_emission);
+		if (use_color && old_rgb != 0) {
+			remove_block_light_color(accessor, pos, old_rgb);
+		}
 	}
 	if (new_emission > 0) {
 		add_block_light(accessor, pos, new_emission);
+		if (use_color && new_rgb != 0) {
+			add_block_light_color(accessor, pos, new_rgb);
+		}
 	}
 }
 
@@ -375,6 +553,7 @@ void VoxelLightEngine::calculate_buffer_lighting(
 	clear_queues();
 
 	// 1. Fast flat scan for block light emitters
+	const bool use_color = (library != nullptr && library->has_colored_emitters);
 	const size_t volume = static_cast<size_t>(size.x * size.y * size.z);
 	if (accessor.has_types_16()) {
 		Span<const uint16_t> types = accessor.get_types_16();
@@ -390,6 +569,13 @@ void VoxelLightEngine::calculate_buffer_lighting(
 				const uint8_t cur = accessor.get_light_fast_index(i);
 				accessor.set_light_fast_index(i, VoxelLight::set_block(cur, emission));
 				_block_propagate_queue.push({ Vector3i(x, y, z), emission });
+				if (use_color) {
+					const uint16_t rgb = get_emission_rgb(library, type, variant);
+					if (rgb != 0 && accessor.ensure_light_color_storage()) {
+						accessor.set_light_color_fast_index(i, rgb);
+						_color_propagate_queue.push({ Vector3i(x, y, z), rgb });
+					}
+				}
 			}
 		}
 	} else {
@@ -403,6 +589,13 @@ void VoxelLightEngine::calculate_buffer_lighting(
 						const uint8_t cur = accessor.get_light_fast(x, y, z);
 						accessor.set_light_fast(x, y, z, VoxelLight::set_block(cur, emission));
 						_block_propagate_queue.push({ Vector3i(x, y, z), emission });
+						if (use_color) {
+							const uint16_t rgb = get_emission_rgb(library, type, variant);
+							if (rgb != 0 && accessor.ensure_light_color_storage()) {
+								accessor.set_light_color_fast_index(accessor.get_flat_index(x, y, z), rgb);
+								_color_propagate_queue.push({ Vector3i(x, y, z), rgb });
+							}
+						}
 					}
 				}
 			}
@@ -463,9 +656,12 @@ void VoxelLightEngine::calculate_buffer_lighting(
 		}
 	}
 
-	// 3. Propagate both queues with inlined fast accessor
+	// 3. Propagate queues with inlined fast accessor
 	propagate_sun_light_template(accessor, _sun_propagate_queue, this);
 	propagate_block_light_template(accessor, _block_propagate_queue, this);
+	if (use_color && !_color_propagate_queue.empty()) {
+		propagate_block_light_color_template(accessor, _color_propagate_queue, this);
+	}
 }
 
 void VoxelLightEngine::calculate_buffer_lighting_with_heightmap(
@@ -493,6 +689,7 @@ void VoxelLightEngine::calculate_buffer_lighting_with_heightmap(
 	clear_queues();
 
 	// 1. Fast flat scan for block light emitters
+	const bool use_color = (library != nullptr && library->has_colored_emitters);
 	const size_t volume = static_cast<size_t>(size.x * size.y * size.z);
 	if (accessor.has_types_16()) {
 		Span<const uint16_t> types = accessor.get_types_16();
@@ -508,6 +705,13 @@ void VoxelLightEngine::calculate_buffer_lighting_with_heightmap(
 				const uint8_t cur = accessor.get_light_fast_index(i);
 				accessor.set_light_fast_index(i, VoxelLight::set_block(cur, emission));
 				_block_propagate_queue.push({ Vector3i(x, y, z), emission });
+				if (use_color) {
+					const uint16_t rgb = get_emission_rgb(library, type, variant);
+					if (rgb != 0 && accessor.ensure_light_color_storage()) {
+						accessor.set_light_color_fast_index(i, rgb);
+						_color_propagate_queue.push({ Vector3i(x, y, z), rgb });
+					}
+				}
 			}
 		}
 	} else {
@@ -521,6 +725,13 @@ void VoxelLightEngine::calculate_buffer_lighting_with_heightmap(
 						const uint8_t cur = accessor.get_light_fast(x, y, z);
 						accessor.set_light_fast(x, y, z, VoxelLight::set_block(cur, emission));
 						_block_propagate_queue.push({ Vector3i(x, y, z), emission });
+						if (use_color) {
+							const uint16_t rgb = get_emission_rgb(library, type, variant);
+							if (rgb != 0 && accessor.ensure_light_color_storage()) {
+								accessor.set_light_color_fast_index(accessor.get_flat_index(x, y, z), rgb);
+								_color_propagate_queue.push({ Vector3i(x, y, z), rgb });
+							}
+						}
 					}
 				}
 			}
@@ -594,9 +805,12 @@ void VoxelLightEngine::calculate_buffer_lighting_with_heightmap(
 		}
 	}
 
-	// 3. Propagate both queues with inlined fast accessor
+	// 3. Propagate queues with inlined fast accessor
 	propagate_sun_light_template(accessor, _sun_propagate_queue, this);
 	propagate_block_light_template(accessor, _block_propagate_queue, this);
+	if (use_color && !_color_propagate_queue.empty()) {
+		propagate_block_light_color_template(accessor, _color_propagate_queue, this);
+	}
 }
 
 } // namespace zylann::voxel

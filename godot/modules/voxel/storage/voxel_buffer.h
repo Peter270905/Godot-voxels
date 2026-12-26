@@ -50,6 +50,7 @@ public:
 		CHANNEL_DATA6,
 		CHANNEL_VARIANT = CHANNEL_DATA6,
 		CHANNEL_DATA7,
+		CHANNEL_LIGHT_COLOR = CHANNEL_DATA7,
 		// Arbitrary value, 8 should be enough. Tweak for your needs.
 		MAX_CHANNELS
 	};

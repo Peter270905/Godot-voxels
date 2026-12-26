@@ -45,6 +45,44 @@ struct VoxelLight {
 	}
 };
 
+// Helper struct for packing and unpacking 12-bit RGB colored blocklight in a uint16_t (RGB444).
+// Bits 0..3: Red (0..15)
+// Bits 4..7: Green (0..15)
+// Bits 8..11: Blue (0..15)
+// Stored in VoxelBuffer::CHANNEL_LIGHT_COLOR (CHANNEL_DATA7, upgraded to DEPTH_16_BIT when used).
+struct VoxelLightColor {
+	static constexpr uint8_t MAX_LIGHT = 15;
+	static constexpr uint16_t R_MASK = 0x000F;
+	static constexpr uint16_t G_SHIFT = 4;
+	static constexpr uint16_t G_MASK = 0x00F0;
+	static constexpr uint16_t B_SHIFT = 8;
+	static constexpr uint16_t B_MASK = 0x0F00;
+
+	static inline uint16_t pack(uint8_t r, uint8_t g, uint8_t b) {
+		return static_cast<uint16_t>((r & 0x0F) | ((g & 0x0F) << G_SHIFT) | ((b & 0x0F) << B_SHIFT));
+	}
+
+	static inline uint8_t get_r(uint16_t rgb) {
+		return static_cast<uint8_t>(rgb & 0x0F);
+	}
+
+	static inline uint8_t get_g(uint16_t rgb) {
+		return static_cast<uint8_t>((rgb >> G_SHIFT) & 0x0F);
+	}
+
+	static inline uint8_t get_b(uint16_t rgb) {
+		return static_cast<uint8_t>((rgb >> B_SHIFT) & 0x0F);
+	}
+
+	static inline uint8_t max_component(uint16_t rgb) {
+		const uint8_t r = get_r(rgb);
+		const uint8_t g = get_g(rgb);
+		const uint8_t b = get_b(rgb);
+		const uint8_t rg = r > g ? r : g;
+		return rg > b ? rg : b;
+	}
+};
+
 } // namespace zylann::voxel
 
 #endif // VOXEL_LIGHT_H

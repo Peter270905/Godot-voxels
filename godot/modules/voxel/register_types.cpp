@@ -40,6 +40,8 @@
 #include "terrain/fixed_lod/voxel_terrain_multiplayer_synchronizer.h"
 #include "terrain/variable_lod/voxel_lod_terrain.h"
 #include "terrain/voxel_a_star_grid_3d.h"
+#include "terrain/voxel_pathfinder.h"
+#include "terrain/voxel_fluid_simulator.h"
 #include "terrain/voxel_mesh_block.h"
 #include "terrain/voxel_save_completion_tracker.h"
 #include "terrain/voxel_viewer.h"
@@ -321,6 +323,8 @@ void initialize_voxel_module(ModuleInitializationLevel p_level) {
 		ClassDB::register_class<ZN_ThreadedTask>();
 		ClassDB::register_class<VoxelTerrainMultiplayerSynchronizer>();
 		ClassDB::register_class<VoxelAStarGrid3D>();
+		ClassDB::register_class<VoxelPathfinder>();
+		ClassDB::register_class<VoxelFluidSimulator>();
 
 		// Meshers
 		ClassDB::register_abstract_class<VoxelMesher>();

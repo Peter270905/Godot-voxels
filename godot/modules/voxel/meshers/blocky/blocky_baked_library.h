@@ -135,6 +135,7 @@ struct BakedModel {
 
 	uint8_t light_emission = 0;
 	uint8_t light_filter = 15;
+	uint16_t light_emission_rgb = 0;
 
 	int32_t texture_layer = -1;
 	uint32_t pipe_group_hash = 0;
@@ -155,6 +156,7 @@ struct BakedModel {
 		empty = true;
 		light_emission = 0;
 		light_filter = 1;
+		light_emission_rgb = 0;
 		texture_layer = -1;
 		pipe_group_hash = 0;
 		pipe_acceptor_hash = 0;
@@ -216,6 +218,7 @@ struct BakedLibrary {
 	Vector3i collision_box_extra_min = Vector3i(0, 0, 0);
 	Vector3i collision_box_extra_max = Vector3i(0, 0, 0);
 	bool has_collision_box_protrusions = false;
+	bool has_colored_emitters = false;
 
 	inline bool has_model(uint32_t i) const {
 		return i < models.size();

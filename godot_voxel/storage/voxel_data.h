@@ -110,6 +110,7 @@ public:
 	VoxelSingleValue get_voxel(Vector3i pos, unsigned int channel_index, VoxelSingleValue defval) const;
 	bool try_set_voxel(uint64_t value, Vector3i pos, unsigned int channel_index);
 	bool try_set_voxel_by_name(const StdString &block_name, Vector3i pos);
+	bool try_set_light_color(uint16_t rgb, Vector3i pos);
 	StdString get_voxel_name(Vector3i pos) const;
 	bool get_voxel_palette_entry(Vector3i pos, bool &out_has_palette, StdString &out_name, uint32_t &out_legacy_id) const;
 

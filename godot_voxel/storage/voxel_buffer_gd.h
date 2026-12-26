@@ -40,6 +40,7 @@ public:
 		CHANNEL_DATA6 = zylann::voxel::VoxelBuffer::CHANNEL_DATA6,
 		CHANNEL_VARIANT = zylann::voxel::VoxelBuffer::CHANNEL_VARIANT,
 		CHANNEL_DATA7 = zylann::voxel::VoxelBuffer::CHANNEL_DATA7,
+		CHANNEL_LIGHT_COLOR = zylann::voxel::VoxelBuffer::CHANNEL_LIGHT_COLOR,
 		MAX_CHANNELS = zylann::voxel::VoxelBuffer::MAX_CHANNELS,
 	};
 
@@ -54,6 +55,7 @@ public:
 		CHANNEL_DATA6_BIT = 1 << CHANNEL_DATA6,
 		CHANNEL_VARIANT_BIT = 1 << CHANNEL_VARIANT,
 		CHANNEL_DATA7_BIT = 1 << CHANNEL_DATA7,
+		CHANNEL_LIGHT_COLOR_BIT = 1 << CHANNEL_LIGHT_COLOR,
 		ALL_CHANNELS_MASK = (1 << MAX_CHANNELS) - 1,
 	};
 

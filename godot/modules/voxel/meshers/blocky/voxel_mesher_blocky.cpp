@@ -65,6 +65,32 @@ inline void append_uv2_for_vertices(
 	arrays.uv2s.resize(pre_vertex_count + added_vertex_count, Vector2f(static_cast<float>(texture_layer), 0.0f));
 }
 
+inline void append_custom0_uniform_for_vertices(
+		VoxelMesherBlocky::Arrays &arrays,
+		const unsigned int pre_vertex_count,
+		const unsigned int added_vertex_count,
+		const uint8_t r,
+		const uint8_t g,
+		const uint8_t b
+) {
+	const size_t pre_bytes = pre_vertex_count * 4;
+	if (arrays.custom0.size() < pre_bytes) {
+		const size_t old_size = arrays.custom0.size();
+		arrays.custom0.resize(pre_bytes, 0);
+		for (size_t k = old_size + 3; k < pre_bytes; k += 4) {
+			arrays.custom0[k] = 255;
+		}
+	}
+	arrays.custom0.resize(pre_bytes + added_vertex_count * 4);
+	uint8_t *w = arrays.custom0.data() + pre_bytes;
+	for (unsigned int i = 0; i < added_vertex_count; ++i) {
+		w[i * 4 + 0] = r;
+		w[i * 4 + 1] = g;
+		w[i * 4 + 2] = b;
+		w[i * 4 + 3] = 255;
+	}
+}
+
 void emit_pipe_arm(
 		VoxelMesherBlocky::Arrays &arrays,
 		int &index_offset,
@@ -76,7 +102,11 @@ void emit_pipe_arm(
 		const Color arm_color,
 		const int32_t texture_layer,
 		const bool collision_enabled,
-		const bool emit_tangents
+		const bool emit_tangents,
+		const bool emit_colored_light = false,
+		const uint8_t light_r = 0,
+		const uint8_t light_g = 0,
+		const uint8_t light_b = 0
 ) {
 	const float c0 = 0.5f - radius;
 	const float c1 = 0.5f + radius;
@@ -155,6 +185,9 @@ void emit_pipe_arm(
 			arrays.indices.push_back(index_offset + Cube::g_side_quad_triangles[face][k]);
 		}
 		append_uv2_for_vertices(arrays, pre_verts, 4, texture_layer);
+		if (emit_colored_light) {
+			append_custom0_uniform_for_vertices(arrays, pre_verts, 4, light_r, light_g, light_b);
+		}
 		index_offset += 4;
 
 		if (collision_surface != nullptr && collision_enabled) {
@@ -185,6 +218,9 @@ void generate_mesh(
 		const Span<const uint8_t> light_buffer,
 		const uint8_t uniform_light,
 		const bool has_light_data,
+		const Span<const uint16_t> light_color_buffer,
+		const uint16_t uniform_light_color,
+		const bool has_colored_light_data,
 		const Vector3i block_size,
 		const BakedLibrary &library,
 		const bool bake_occlusion,
@@ -215,6 +251,16 @@ void generate_mesh(
 			return light_buffer[idx];
 		}
 		return uniform_light;
+	};
+
+	auto get_light_color_at = [&](int idx) -> uint16_t {
+		if (!has_colored_light_data) {
+			return 0;
+		}
+		if (light_color_buffer.size() > 0) {
+			return light_color_buffer[idx];
+		}
+		return uniform_light_color;
 	};
 
 	auto get_variant_at = [&](int idx) -> uint8_t {
@@ -440,20 +486,33 @@ void generate_mesh(
 
 					float corner_sun[8] = { 0.0f };
 					float corner_block[8] = { 0.0f };
+					float corner_r[8] = { 0.0f };
+					float corner_g[8] = { 0.0f };
+					float corner_b[8] = { 0.0f };
 
 					if (has_light_data) {
 						const uint8_t face_light = get_light_at(neighbor_voxel_index);
 						const int face_sun = VoxelLight::get_sun(face_light);
 						const int face_block = VoxelLight::get_block(face_light);
+						const uint16_t face_rgb = get_light_color_at(neighbor_voxel_index);
+						const int face_r = VoxelLightColor::get_r(face_rgb);
+						const int face_g = VoxelLightColor::get_g(face_rgb);
+						const int face_b = VoxelLightColor::get_b(face_rgb);
 
 						int corner_sun_sum[8];
 						int corner_block_sum[8];
+						int corner_r_sum[8];
+						int corner_g_sum[8];
+						int corner_b_sum[8];
 						int corner_count[8];
 
 						for (unsigned int j = 0; j < 4; ++j) {
 							const unsigned int corner = Cube::g_side_corners[side][j];
 							corner_sun_sum[corner] = face_sun;
 							corner_block_sum[corner] = face_block;
+							corner_r_sum[corner] = face_r;
+							corner_g_sum[corner] = face_g;
+							corner_b_sum[corner] = face_b;
 							corner_count[corner] = 1;
 						}
 
@@ -473,6 +532,18 @@ void generate_mesh(
 								corner_sun_sum[c1] += esun;
 								corner_block_sum[c1] += eblock;
 								corner_count[c1] += 1;
+								if (has_colored_light_data) {
+									const uint16_t ergb = get_light_color_at(edge_idx);
+									const int er = VoxelLightColor::get_r(ergb);
+									const int eg = VoxelLightColor::get_g(ergb);
+									const int eb = VoxelLightColor::get_b(ergb);
+									corner_r_sum[c0] += er;
+									corner_g_sum[c0] += eg;
+									corner_b_sum[c0] += eb;
+									corner_r_sum[c1] += er;
+									corner_g_sum[c1] += eg;
+									corner_b_sum[c1] += eb;
+								}
 							}
 						}
 
@@ -485,13 +556,23 @@ void generate_mesh(
 									const uint8_t clight = get_light_at(corner_idx);
 									corner_sun_sum[corner] += VoxelLight::get_sun(clight);
 									corner_block_sum[corner] += VoxelLight::get_block(clight);
+									if (has_colored_light_data) {
+										const uint16_t crgb = get_light_color_at(corner_idx);
+										corner_r_sum[corner] += VoxelLightColor::get_r(crgb);
+										corner_g_sum[corner] += VoxelLightColor::get_g(crgb);
+										corner_b_sum[corner] += VoxelLightColor::get_b(crgb);
+									}
 									corner_count[corner] += 1;
 								}
 							}
-							corner_sun[corner] = static_cast<float>(corner_sun_sum[corner]) /
-									(static_cast<float>(corner_count[corner]) * 15.0f);
-							corner_block[corner] = static_cast<float>(corner_block_sum[corner]) /
-									(static_cast<float>(corner_count[corner]) * 15.0f);
+							const float inv_denom = 1.0f / (static_cast<float>(corner_count[corner]) * 15.0f);
+							corner_sun[corner] = static_cast<float>(corner_sun_sum[corner]) * inv_denom;
+							corner_block[corner] = static_cast<float>(corner_block_sum[corner]) * inv_denom;
+							if (has_colored_light_data) {
+								corner_r[corner] = static_cast<float>(corner_r_sum[corner]) * inv_denom;
+								corner_g[corner] = static_cast<float>(corner_g_sum[corner]) * inv_denom;
+								corner_b[corner] = static_cast<float>(corner_b_sum[corner]) * inv_denom;
+							}
 						}
 					}
 
@@ -705,6 +786,52 @@ void generate_mesh(
 						}
 
 						append_uv2_for_vertices(arrays, pre_side_vertices, vertex_count, voxel.texture_layer);
+						if (has_colored_light_data) {
+							const size_t pre_bytes = pre_side_vertices * 4;
+							if (arrays.custom0.size() < pre_bytes) {
+								const size_t old_size = arrays.custom0.size();
+								arrays.custom0.resize(pre_bytes, 0);
+								for (size_t k = old_size + 3; k < pre_bytes; k += 4) {
+									arrays.custom0[k] = 255;
+								}
+							}
+							arrays.custom0.resize(pre_bytes + vertex_count * 4);
+							uint8_t *cw = arrays.custom0.data() + pre_bytes;
+							const uint16_t face_rgb = get_light_color_at(neighbor_voxel_index);
+							for (unsigned int j = 0; j < vertex_count; ++j) {
+								const Vector3f p = side_positions[j];
+								float vr = 0.0f;
+								float vg = 0.0f;
+								float vb = 0.0f;
+								float wsum = 0.0f;
+								for (unsigned int c = 0; c < 4; ++c) {
+									const unsigned int corner = Cube::g_side_corners[side][c];
+									const Vector3f corner_pos = Cube::g_corner_position[corner];
+									const Vector3f d = p - corner_pos;
+									const float dx = 1.0f - Math::abs(d.x);
+									const float dy = 1.0f - Math::abs(d.y);
+									const float dz = 1.0f - Math::abs(d.z);
+									const float k = math::max(0.0f, dx * dy * dz);
+									vr += corner_r[corner] * k;
+									vg += corner_g[corner] * k;
+									vb += corner_b[corner] * k;
+									wsum += k;
+								}
+								if (wsum > 0.0001f) {
+									vr /= wsum;
+									vg /= wsum;
+									vb /= wsum;
+								} else {
+									vr = VoxelLight::to_float(VoxelLightColor::get_r(face_rgb));
+									vg = VoxelLight::to_float(VoxelLightColor::get_g(face_rgb));
+									vb = VoxelLight::to_float(VoxelLightColor::get_b(face_rgb));
+								}
+								cw[j * 4 + 0] = static_cast<uint8_t>(math::clamp(int(Math::round(vr * 255.0f)), 0, 255));
+								cw[j * 4 + 1] = static_cast<uint8_t>(math::clamp(int(Math::round(vg * 255.0f)), 0, 255));
+								cw[j * 4 + 2] = static_cast<uint8_t>(math::clamp(int(Math::round(vb * 255.0f)), 0, 255));
+								cw[j * 4 + 3] = 255;
+							}
+						}
 						index_offset += vertex_count;
 					}
 				}
@@ -779,6 +906,20 @@ void generate_mesh(
 					}
 
 					append_uv2_for_vertices(arrays, pre_inside_vertices, vertex_count, voxel.texture_layer);
+					if (has_colored_light_data) {
+						const uint16_t self_rgb = get_light_color_at(voxel_index);
+						uint8_t lr = VoxelLightColor::get_r(self_rgb);
+						uint8_t lg = VoxelLightColor::get_g(self_rgb);
+						uint8_t lb = VoxelLightColor::get_b(self_rgb);
+						if (voxel.light_emission > 0) {
+							lr = math::max(lr, VoxelLightColor::get_r(voxel.light_emission_rgb));
+							lg = math::max(lg, VoxelLightColor::get_g(voxel.light_emission_rgb));
+							lb = math::max(lb, VoxelLightColor::get_b(voxel.light_emission_rgb));
+						}
+						append_custom0_uniform_for_vertices(
+								arrays, pre_inside_vertices, vertex_count, lr * 17, lg * 17, lb * 17
+						);
+					}
 					index_offset += vertex_count;
 				}
 
@@ -790,6 +931,7 @@ void generate_mesh(
 					const Vector3f ppos(x - 1, y - 1, z - 1);
 
 					Color arm_color = modulate_color;
+					uint8_t arm_r = 0, arm_g = 0, arm_b = 0;
 					if (has_light_data) {
 						const uint8_t self_light = get_light_at(voxel_index);
 						float sun = VoxelLight::to_float(VoxelLight::get_sun(self_light));
@@ -798,6 +940,20 @@ void generate_mesh(
 							block = math::max(block, VoxelLight::to_float(voxel.light_emission));
 						}
 						arm_color = Color(sun, block, 1.0f, 1.0f) * modulate_color;
+						if (has_colored_light_data) {
+							const uint16_t self_rgb = get_light_color_at(voxel_index);
+							arm_r = VoxelLightColor::get_r(self_rgb);
+							arm_g = VoxelLightColor::get_g(self_rgb);
+							arm_b = VoxelLightColor::get_b(self_rgb);
+							if (voxel.light_emission > 0) {
+								arm_r = math::max(arm_r, VoxelLightColor::get_r(voxel.light_emission_rgb));
+								arm_g = math::max(arm_g, VoxelLightColor::get_g(voxel.light_emission_rgb));
+								arm_b = math::max(arm_b, VoxelLightColor::get_b(voxel.light_emission_rgb));
+							}
+							arm_r *= 17;
+							arm_g *= 17;
+							arm_b *= 17;
+						}
 					}
 
 					for (unsigned int side = 0; side < Cube::SIDE_COUNT; ++side) {
@@ -820,7 +976,11 @@ void generate_mesh(
 									arm_color,
 									voxel.texture_layer,
 									pipe_surface.collision_enabled,
-									!pipe_surface.tangents.empty()
+									!pipe_surface.tangents.empty(),
+									has_colored_light_data,
+									arm_r,
+									arm_g,
+									arm_b
 							);
 						}
 					}
@@ -1025,6 +1185,20 @@ void VoxelMesherBlocky::build(VoxelMesher::Output &output, const VoxelMesher::In
 		const uint8_t uniform_light = static_cast<uint8_t>(voxels.get_voxel(0, 0, 0, VoxelBuffer::CHANNEL_LIGHT));
 		const bool has_light_data = params.bake_light;
 
+		Span<const uint16_t> light_color_channel;
+		if (has_light_data && library_baked_data.has_colored_emitters &&
+			voxels.get_channel_depth(VoxelBuffer::CHANNEL_LIGHT_COLOR) == VoxelBuffer::DEPTH_16_BIT &&
+			voxels.get_channel_compression(VoxelBuffer::CHANNEL_LIGHT_COLOR) != VoxelBuffer::COMPRESSION_UNIFORM) {
+			voxels.get_channel_data_read_only(VoxelBuffer::CHANNEL_LIGHT_COLOR, light_color_channel);
+		}
+		const uint16_t uniform_light_color =
+				(has_light_data && library_baked_data.has_colored_emitters &&
+				 voxels.get_channel_depth(VoxelBuffer::CHANNEL_LIGHT_COLOR) == VoxelBuffer::DEPTH_16_BIT)
+				? static_cast<uint16_t>(voxels.get_voxel(0, 0, 0, VoxelBuffer::CHANNEL_LIGHT_COLOR))
+				: 0;
+		const bool has_colored_light_data = has_light_data && library_baked_data.has_colored_emitters &&
+				(light_color_channel.size() > 0 || uniform_light_color != 0);
+
 		if (uses_palette) {
 			const StdVector<VoxelBuffer::PaletteEntry> &pal = voxels.get_block_palette();
 			cache.palette_lut.resize(pal.size());
@@ -1070,6 +1244,9 @@ void VoxelMesherBlocky::build(VoxelMesher::Output &output, const VoxelMesher::In
 					light_channel,
 					uniform_light,
 					has_light_data,
+					light_color_channel,
+					uniform_light_color,
+					has_colored_light_data,
 					block_size,
 					library_baked_data,
 					params.bake_occlusion,
@@ -1093,6 +1270,9 @@ void VoxelMesherBlocky::build(VoxelMesher::Output &output, const VoxelMesher::In
 							light_channel,
 							uniform_light,
 							has_light_data,
+							light_color_channel,
+							uniform_light_color,
+							has_colored_light_data,
 							block_size,
 							library_baked_data,
 							params.bake_occlusion,
@@ -1117,6 +1297,9 @@ void VoxelMesherBlocky::build(VoxelMesher::Output &output, const VoxelMesher::In
 							light_channel,
 							uniform_light,
 							has_light_data,
+							light_color_channel,
+							uniform_light_color,
+							has_colored_light_data,
 							block_size,
 							library_baked_data,
 							params.bake_occlusion,
@@ -1153,8 +1336,19 @@ void VoxelMesherBlocky::build(VoxelMesher::Output &output, const VoxelMesher::In
 	// TODO Optimization: we could return a single byte array and use Mesh::add_surface down the line?
 	// That API does not seem to exist yet though.
 
+	bool has_any_custom0 = false;
+	for (unsigned int i = 0; i < material_count; ++i) {
+		if (!arrays_per_material[i].custom0.empty()) {
+			has_any_custom0 = true;
+			break;
+		}
+	}
+	if (has_any_custom0) {
+		output.mesh_flags |= (RenderingServerEnums::ARRAY_CUSTOM_RGBA8_UNORM << Mesh::ARRAY_FORMAT_CUSTOM0_SHIFT);
+	}
+
 	for (unsigned int material_index = 0; material_index < material_count; ++material_index) {
-		const Arrays &arrays = arrays_per_material[material_index];
+		Arrays &arrays = arrays_per_material[material_index];
 
 		if (arrays.positions.size() != 0) {
 			Array mesh_arrays;
@@ -1189,6 +1383,20 @@ void VoxelMesherBlocky::build(VoxelMesher::Output &output, const VoxelMesher::In
 					PackedFloat32Array tangents;
 					copy_to(tangents, to_span_const(arrays.tangents));
 					mesh_arrays[Mesh::ARRAY_TANGENT] = tangents;
+				}
+
+				if (has_any_custom0) {
+					const size_t expected_bytes = arrays.positions.size() * 4;
+					if (arrays.custom0.size() < expected_bytes) {
+						const size_t old_size = arrays.custom0.size();
+						arrays.custom0.resize(expected_bytes, 0);
+						for (size_t k = old_size + 3; k < expected_bytes; k += 4) {
+							arrays.custom0[k] = 255;
+						}
+					}
+					PackedByteArray custom0_bytes;
+					copy_to(custom0_bytes, to_span_const(arrays.custom0));
+					mesh_arrays[Mesh::ARRAY_CUSTOM0] = custom0_bytes;
 				}
 			}
 
@@ -1281,7 +1489,7 @@ void VoxelMesherBlocky::build(VoxelMesher::Output &output, const VoxelMesher::In
 int VoxelMesherBlocky::get_used_channels_mask() const {
 	int mask = (1 << VoxelBuffer::CHANNEL_TYPE) | (1 << VoxelBuffer::CHANNEL_VARIANT);
 	if (get_light_enabled()) {
-		mask |= (1 << VoxelBuffer::CHANNEL_LIGHT);
+		mask |= (1 << VoxelBuffer::CHANNEL_LIGHT) | (1 << VoxelBuffer::CHANNEL_LIGHT_COLOR);
 	}
 	switch (get_tint_mode()) {
 		case TINT_NONE:

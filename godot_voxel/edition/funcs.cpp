@@ -192,6 +192,7 @@ void run_blocky_random_tick(
 	};
 
 	const blocky::BakedLibrary &lib_data = lib.get_baked_data();
+	static thread_local StdVector<uint32_t> palette_lut;
 
 	// Choose blocks at random
 	for (int block_index = 0; block_index < block_count; ++block_index) {
@@ -210,12 +211,79 @@ void run_blocky_random_tick(
 			if (voxels_ptr != nullptr) {
 				// Doing ONLY reads here.
 				const VoxelBuffer &voxels = *voxels_ptr;
+				const bool uses_palette = voxels.has_block_palette();
+
+				if (uses_palette) {
+					const StdVector<VoxelBuffer::PaletteEntry> &pal = voxels.get_block_palette();
+					palette_lut.resize(pal.size());
+					if (!pal.empty()) {
+						palette_lut[0] = blocky::AIR_ID;
+					}
+					bool chunk_has_tickable = false;
+					for (size_t pi = 1; pi < pal.size(); ++pi) {
+						const VoxelBuffer::PaletteEntry &entry = pal[pi];
+						uint32_t resolved_id = blocky::AIR_ID;
+						if (entry.name.empty()) {
+							resolved_id = entry.legacy_id;
+						} else {
+							auto it = lib_data.model_index_by_name.find(entry.name);
+							resolved_id = (it != lib_data.model_index_by_name.end()) ? it->second : blocky::AIR_ID;
+						}
+						palette_lut[pi] = resolved_id;
+
+						if (!chunk_has_tickable && lib_data.has_model(resolved_id)) {
+							const blocky::BakedModel &base = lib_data.models[resolved_id];
+							if (base.is_random_tickable && (base.tags_mask & tags_mask) != 0) {
+								chunk_has_tickable = true;
+							} else if (base.has_variants) {
+								for (unsigned int vi = 1; vi < blocky::MAX_VARIANTS; ++vi) {
+									const uint32_t extra_idx = base.variant_baked_indices[vi];
+									if (extra_idx != UINT32_MAX && extra_idx < lib_data.extra_variant_models.size()) {
+										const blocky::BakedModel &var_m = lib_data.extra_variant_models[extra_idx];
+										if (var_m.is_random_tickable && (var_m.tags_mask & tags_mask) != 0) {
+											chunk_has_tickable = true;
+											break;
+										}
+									}
+								}
+							}
+						}
+					}
+					if (!chunk_has_tickable) {
+						// No tickable models matching tags_mask exist anywhere in this chunk's palette.
+						continue;
+					}
+				}
+
+				const bool uniform_variant =
+						voxels.get_channel_compression(VoxelBuffer::CHANNEL_VARIANT) == VoxelBuffer::COMPRESSION_UNIFORM;
+				const uint8_t uniform_variant_val =
+						uniform_variant ? static_cast<uint8_t>(voxels.get_voxel(0, 0, 0, VoxelBuffer::CHANNEL_VARIANT))
+										: 0;
+
+				auto resolve_model_id = [&](uint64_t raw_val) -> uint32_t {
+					if (uses_palette) {
+						return (raw_val < palette_lut.size()) ? palette_lut[raw_val] : blocky::AIR_ID;
+					}
+					return static_cast<uint32_t>(raw_val);
+				};
+
+				auto is_tickable_model = [&](uint32_t model_id, uint8_t variant_id) -> bool {
+					if (!lib_data.has_model(model_id)) {
+						return false;
+					}
+					const blocky::BakedModel &vt = lib_data.get_model(model_id, variant_id);
+					return vt.is_random_tickable && (vt.tags_mask & tags_mask) != 0;
+				};
 
 				if (voxels.get_channel_compression(channel) == VoxelBuffer::COMPRESSION_UNIFORM) {
-					const uint64_t v = voxels.get_voxel(0, 0, 0, channel);
-					if (lib_data.has_model(v)) {
-						const blocky::BakedModel &vt = lib_data.models[v];
-						if (vt.is_random_tickable == false || (vt.tags_mask & tags_mask) == 0) {
+					const uint32_t model_id = resolve_model_id(voxels.get_voxel(0, 0, 0, channel));
+					if (!lib_data.has_model(model_id)) {
+						continue;
+					}
+					const blocky::BakedModel &base = lib_data.models[model_id];
+					if (!base.has_variants || uniform_variant) {
+						if (!is_tickable_model(model_id, uniform_variant_val)) {
 							// Skip whole block
 							continue;
 						}
@@ -235,8 +303,19 @@ void run_blocky_random_tick(
 				for (int vi = 0; vi < local_batch_count; ++vi) {
 					const Vector3i rpos = local_voxel_box.position + L::urand_vec3i(random, local_voxel_box.size);
 
-					const uint64_t v = voxels.get_voxel(rpos, channel);
-					picks.push_back(Pick{ v, rpos });
+					const uint32_t model_id = resolve_model_id(voxels.get_voxel(rpos, channel));
+					if (!lib_data.has_model(model_id)) {
+						continue;
+					}
+					uint8_t variant_id = 0;
+					if (lib_data.models[model_id].has_variants) {
+						variant_id = uniform_variant
+								? uniform_variant_val
+								: static_cast<uint8_t>(voxels.get_voxel(rpos, VoxelBuffer::CHANNEL_VARIANT));
+					}
+					if (is_tickable_model(model_id, variant_id)) {
+						picks.push_back(Pick{ model_id, rpos });
+					}
 				}
 			}
 		}
@@ -246,14 +325,7 @@ void run_blocky_random_tick(
 		// So we don't (and shouldn't) lock anything here.
 		for (size_t i = 0; i < picks.size(); ++i) {
 			const Pick pick = picks[i];
-
-			if (lib_data.has_model(pick.value)) {
-				const blocky::BakedModel &vt = lib_data.models[pick.value];
-
-				if (vt.is_random_tickable && (vt.tags_mask & tags_mask) != 0) {
-					ERR_FAIL_COND(!callback(callback_data, pick.rpos + block_origin, pick.value));
-				}
-			}
+			ERR_FAIL_COND(!callback(callback_data, pick.rpos + block_origin, pick.value));
 		}
 	}
 }

@@ -44,6 +44,15 @@ public:
 		return _terrain->get_storage().get_voxel(pos, VoxelBuffer::CHANNEL_TYPE, defval).i;
 	}
 
+	uint8_t get_variant(Vector3i pos) const override {
+		if (_terrain == nullptr) {
+			return 0;
+		}
+		VoxelSingleValue defval;
+		defval.i = 0;
+		return static_cast<uint8_t>(_terrain->get_storage().get_voxel(pos, VoxelBuffer::CHANNEL_VARIANT, defval).i);
+	}
+
 	uint8_t get_light(Vector3i pos) override {
 		if (_terrain == nullptr) {
 			return 0;
@@ -67,6 +76,37 @@ public:
 				_has_dirty = true;
 			}
 		}
+	}
+
+	uint16_t get_light_color(Vector3i pos) override {
+		if (_terrain == nullptr) {
+			return 0;
+		}
+		VoxelSingleValue defval;
+		defval.i = 0;
+		return static_cast<uint16_t>(
+				_terrain->get_storage().get_voxel(pos, VoxelBuffer::CHANNEL_LIGHT_COLOR, defval).i
+		);
+	}
+
+	void set_light_color(Vector3i pos, uint16_t rgb) override {
+		if (_terrain == nullptr) {
+			return;
+		}
+		if (_terrain->get_storage().try_set_light_color(rgb, pos)) {
+			if (_has_dirty) {
+				_dirty_min = math::min(_dirty_min, pos);
+				_dirty_max = math::max(_dirty_max, pos);
+			} else {
+				_dirty_min = pos;
+				_dirty_max = pos;
+				_has_dirty = true;
+			}
+		}
+	}
+
+	bool ensure_light_color_storage() override {
+		return _terrain != nullptr;
 	}
 
 	bool is_valid_pos(Vector3i pos) const override {
@@ -375,6 +415,34 @@ void VoxelToolTerrain::set_voxel(Vector3i pos, uint64_t v) {
 		return;
 	}
 
+	if (_channel == VoxelBuffer::CHANNEL_VARIANT && _auto_light_enabled) {
+		const uint8_t old_variant = static_cast<uint8_t>(_get_voxel(pos));
+		const uint8_t new_variant = static_cast<uint8_t>(v);
+		if (old_variant == new_variant) {
+			return;
+		}
+		_set_voxel(pos, v);
+
+		Ref<VoxelMesherBlocky> blocky_mesher = _terrain->get_mesher();
+		if (blocky_mesher.is_valid() && blocky_mesher->get_light_enabled()) {
+			Ref<VoxelBlockyLibraryBase> library = blocky_mesher->get_library();
+			if (library.is_valid()) {
+				RWLockRead lock(library->get_baked_data_rw_lock());
+				const blocky::BakedLibrary &baked_lib = library->get_baked_data();
+				VoxelTerrainLightAccessor accessor(_terrain, &baked_lib);
+				VoxelLightEngine engine;
+				const uint16_t type = accessor.get_type(pos);
+				engine.on_variant_changed(accessor, pos, type, old_variant, new_variant);
+				if (accessor.has_dirty()) {
+					_post_edit(Box3i::get_bounding_box(box, accessor.get_dirty_box()));
+					return;
+				}
+			}
+		}
+		_post_edit(box);
+		return;
+	}
+
 	if (_channel != VoxelBuffer::CHANNEL_TYPE || !_auto_light_enabled) {
 		_set_voxel(pos, v);
 		_post_edit(box);
@@ -400,6 +468,9 @@ void VoxelToolTerrain::set_voxel(Vector3i pos, uint64_t v) {
 		return;
 	}
 
+	const uint8_t old_variant = static_cast<uint8_t>(
+			_terrain->get_storage().get_voxel(pos, VoxelBuffer::CHANNEL_VARIANT, VoxelSingleValue{ 0 }).i);
+
 	_set_voxel(pos, v);
 
 	RWLockRead lock(library->get_baked_data_rw_lock());
@@ -409,10 +480,10 @@ void VoxelToolTerrain::set_voxel(Vector3i pos, uint64_t v) {
 	VoxelLightEngine engine;
 
 	if (old_type != 0) {
-		engine.on_block_removed(accessor, pos, old_type);
+		engine.on_block_removed(accessor, pos, old_type, old_variant);
 	}
 	if (v != 0) {
-		engine.on_block_placed(accessor, pos, v);
+		engine.on_block_placed(accessor, pos, v, accessor.get_variant(pos));
 	}
 
 	Box3i edit_box = box;
@@ -517,8 +588,9 @@ void VoxelToolTerrain::update_light(Vector3i pos) {
 	VoxelLightEngine engine;
 
 	const uint16_t type = accessor.get_type(pos);
+	const uint8_t variant = accessor.get_variant(pos);
 	if (type != 0) {
-		engine.on_block_placed(accessor, pos, type);
+		engine.on_block_placed(accessor, pos, type, variant);
 	} else {
 		engine.on_block_removed(accessor, pos, 0);
 	}
