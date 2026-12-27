@@ -1159,6 +1159,10 @@ void VoxelTerrain::emit_data_block_loaded(Vector3i bpos) {
 	emit_signal(VoxelStringNames::get_singleton().block_loaded, bpos);
 }
 
+void VoxelTerrain::emit_data_block_generated(Vector3i bpos) {
+	emit_signal(VoxelStringNames::get_singleton().block_generated, bpos);
+}
+
 void VoxelTerrain::emit_data_block_unloaded(Vector3i bpos) {
 	emit_signal(VoxelStringNames::get_singleton().block_unloaded, bpos);
 }
@@ -1784,6 +1788,9 @@ void VoxelTerrain::apply_data_block_response(VoxelEngine::BlockDataOutput &ob) {
 	);
 
 	emit_data_block_loaded(block_pos);
+	if (ob.is_generated) {
+		emit_data_block_generated(block_pos);
+	}
 
 	for (unsigned int i = 0; i < loading_block.viewers_to_notify.size(); ++i) {
 		const ViewerID viewer_id = loading_block.viewers_to_notify[i];
@@ -1864,6 +1871,316 @@ bool VoxelTerrain::try_set_block_data(Vector3i position, std::shared_ptr<VoxelBu
 
 bool VoxelTerrain::has_data_block(Vector3i position) const {
 	return _data->has_block(position, 0);
+}
+
+namespace {
+
+inline uint64_t splitmix64_next(uint64_t &state) {
+	uint64_t z = (state += 0x9E3779B97F4A7C15ULL);
+	z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ULL;
+	z = (z ^ (z >> 27)) * 0x94D049BB133111EBULL;
+	return z ^ (z >> 31);
+}
+
+struct SpawnCachedChunk {
+	std::shared_ptr<VoxelBuffer> voxels;
+	StdVector<uint32_t> palette_lut;
+	Span<const uint8_t> types_8;
+	Span<const uint16_t> types_16;
+	Span<const uint32_t> types_32;
+	uint32_t uniform_type = 0;
+	bool types_uniform = true;
+	bool uses_palette = false;
+	Span<const uint8_t> vars_8;
+	uint8_t uniform_var = 0;
+	bool vars_uniform = true;
+	Vector3i size;
+	bool loaded = false;
+};
+
+} // namespace
+
+TypedArray<Vector3i> VoxelTerrain::find_spawn_points_in_column(
+		int block_x,
+		int block_z,
+		int min_y,
+		int max_y,
+		int max_points,
+		int min_clearance_height,
+		const PackedInt32Array &allowed_ground_ids,
+		bool avoid_liquids
+) const {
+	ZN_PROFILE_SCOPE();
+	TypedArray<Vector3i> result;
+	if (_data == nullptr || max_points <= 0 || min_y > max_y) {
+		return result;
+	}
+	if (min_clearance_height < 1) {
+		min_clearance_height = 1;
+	}
+
+	const int bs = static_cast<int>(_data->get_block_size());
+	const int bs_po2 = static_cast<int>(_data->get_block_size_po2());
+	const int bs_mask = bs - 1;
+	const int min_by = (min_y - 1) >> bs_po2;
+	const int max_by = (max_y + min_clearance_height - 1) >> bs_po2;
+	const int by_count = max_by - min_by + 1;
+	if (by_count <= 0) {
+		return result;
+	}
+
+	Ref<VoxelBlockyLibraryBase> library_ref;
+	Ref<VoxelMesherBlocky> mesher_blocky = get_mesher();
+	if (mesher_blocky.is_valid()) {
+		library_ref = mesher_blocky->get_library();
+	}
+	const bool has_lib = library_ref.is_valid();
+	if (has_lib) {
+		library_ref->get_baked_data_rw_lock().read_lock();
+	}
+	const blocky::BakedLibrary *baked_lib = has_lib ? &library_ref->get_baked_data() : nullptr;
+
+	// Cache all loaded chunks in this vertical column slice under SpatialLock3D::Read
+	StdVector<SpawnCachedChunk> chunks;
+	chunks.resize(static_cast<size_t>(by_count));
+	bool any_loaded = false;
+	for (int i = 0; i < by_count; ++i) {
+		const int by = min_by + i;
+		const Vector3i bpos(block_x, by, block_z);
+		SpawnCachedChunk &cc = chunks[static_cast<size_t>(i)];
+		SpatialLock3D::Read srlock(_data->get_spatial_lock(0), BoxBounds3i::from_position(bpos));
+		cc.voxels = _data->try_get_block_voxels(bpos);
+		if (cc.voxels != nullptr) {
+			cc.loaded = true;
+			any_loaded = true;
+			const VoxelBuffer &vb = *cc.voxels;
+			cc.size = vb.get_size();
+			cc.uses_palette = vb.has_block_palette();
+			if (cc.uses_palette) {
+				const StdVector<VoxelBuffer::PaletteEntry> &pal = vb.get_block_palette();
+				cc.palette_lut.resize(pal.size());
+				if (!pal.empty()) {
+					cc.palette_lut[0] = 0;
+				}
+				for (size_t pi = 1; pi < pal.size(); ++pi) {
+					const VoxelBuffer::PaletteEntry &e = pal[pi];
+					if (e.name.empty()) {
+						cc.palette_lut[pi] = e.legacy_id;
+					} else if (baked_lib != nullptr) {
+						auto mit = baked_lib->model_index_by_name.find(e.name);
+						cc.palette_lut[pi] = (mit != baked_lib->model_index_by_name.end()) ? mit->second : 0;
+					} else {
+						cc.palette_lut[pi] = 0;
+					}
+				}
+			}
+
+			cc.types_uniform = (vb.get_channel_compression(VoxelBuffer::CHANNEL_TYPE) == VoxelBuffer::COMPRESSION_UNIFORM);
+			if (cc.types_uniform) {
+				cc.uniform_type = static_cast<uint32_t>(vb.get_voxel(0, 0, 0, VoxelBuffer::CHANNEL_TYPE));
+			} else {
+				const VoxelBuffer::Depth depth = vb.get_channel_depth(VoxelBuffer::CHANNEL_TYPE);
+				if (depth == VoxelBuffer::DEPTH_8_BIT) {
+					vb.get_channel_data_read_only(VoxelBuffer::CHANNEL_TYPE, cc.types_8);
+				} else if (depth == VoxelBuffer::DEPTH_16_BIT) {
+					vb.get_channel_data_read_only(VoxelBuffer::CHANNEL_TYPE, cc.types_16);
+				} else if (depth == VoxelBuffer::DEPTH_32_BIT) {
+					vb.get_channel_data_read_only(VoxelBuffer::CHANNEL_TYPE, cc.types_32);
+				}
+			}
+
+			cc.vars_uniform = (vb.get_channel_compression(VoxelBuffer::CHANNEL_VARIANT) == VoxelBuffer::COMPRESSION_UNIFORM);
+			if (cc.vars_uniform) {
+				cc.uniform_var = static_cast<uint8_t>(vb.get_voxel(0, 0, 0, VoxelBuffer::CHANNEL_VARIANT));
+			} else if (vb.get_channel_depth(VoxelBuffer::CHANNEL_VARIANT) == VoxelBuffer::DEPTH_8_BIT) {
+				vb.get_channel_data_read_only(VoxelBuffer::CHANNEL_VARIANT, cc.vars_8);
+			}
+		}
+	}
+
+	if (!any_loaded) {
+		if (has_lib) {
+			library_ref->get_baked_data_rw_lock().read_unlock();
+		}
+		return result;
+	}
+
+	auto sample_model = [&](int lx, int y, int lz, uint32_t &out_model_id, uint8_t &out_variant_id) -> bool {
+		const int by = y >> bs_po2;
+		const int bi = by - min_by;
+		if (bi < 0 || bi >= by_count) {
+			return false;
+		}
+		const SpawnCachedChunk &cc = chunks[static_cast<size_t>(bi)];
+		if (!cc.loaded) {
+			return false;
+		}
+		const int ly = y & bs_mask;
+		const unsigned int idx = Vector3iUtil::get_zxy_index(lx, ly, lz, cc.size.x, cc.size.y);
+		uint32_t raw_type = cc.uniform_type;
+		if (!cc.types_uniform) {
+			if (cc.types_16.data() != nullptr) {
+				raw_type = cc.types_16[idx];
+			} else if (cc.types_8.data() != nullptr) {
+				raw_type = cc.types_8[idx];
+			} else if (cc.types_32.data() != nullptr) {
+				raw_type = cc.types_32[idx];
+			}
+		}
+		uint32_t model_id = cc.uses_palette
+				? ((raw_type < cc.palette_lut.size()) ? cc.palette_lut[raw_type] : 0)
+				: raw_type;
+		uint8_t variant_id = 0;
+		if (baked_lib != nullptr && baked_lib->has_model(model_id) && baked_lib->models[model_id].has_variants) {
+			if (cc.vars_uniform) {
+				variant_id = cc.uniform_var;
+			} else if (cc.vars_8.data() != nullptr) {
+				variant_id = cc.vars_8[idx];
+			}
+		}
+		out_model_id = model_id;
+		out_variant_id = variant_id;
+		return true;
+	};
+
+	const bool use_allowed_list = (allowed_ground_ids.size() > 0);
+	const int32_t *allowed_ptr = allowed_ground_ids.ptr();
+	const int allowed_count = allowed_ground_ids.size();
+
+	auto is_ground_valid = [&](uint32_t model_id, uint8_t variant_id) -> bool {
+		if (model_id == 0) {
+			return false;
+		}
+		if (baked_lib != nullptr && baked_lib->has_model(model_id)) {
+			const blocky::BakedModel &m = baked_lib->get_model(model_id, variant_id);
+			if (m.empty) {
+				return false;
+			}
+			if (avoid_liquids && m.fluid_index != blocky::NULL_FLUID_INDEX) {
+				return false;
+			}
+			if (use_allowed_list) {
+				bool matched = false;
+				for (int i = 0; i < allowed_count; ++i) {
+					if (static_cast<uint32_t>(allowed_ptr[i]) == model_id) {
+						matched = true;
+						break;
+					}
+				}
+				if (!matched) {
+					return false;
+				}
+				return m.box_collision_mask != 0 && !m.box_collision_aabbs.empty();
+			}
+			if (m.box_collision_mask == 0 || m.box_collision_aabbs.empty()) {
+				return false;
+			}
+			float max_top = 0.0f;
+			for (const AABB &aabb : m.box_collision_aabbs) {
+				const float top = aabb.position.y + aabb.size.y;
+				if (top > max_top) {
+					max_top = top;
+				}
+			}
+			return max_top >= 0.9f && max_top <= 1.05f;
+		}
+		if (use_allowed_list) {
+			for (int i = 0; i < allowed_count; ++i) {
+				if (static_cast<uint32_t>(allowed_ptr[i]) == model_id) {
+					return true;
+				}
+			}
+			return false;
+		}
+		return true;
+	};
+
+	auto is_body_passable = [&](uint32_t model_id, uint8_t variant_id) -> bool {
+		if (model_id == 0) {
+			return true;
+		}
+		if (baked_lib != nullptr && baked_lib->has_model(model_id)) {
+			const blocky::BakedModel &m = baked_lib->get_model(model_id, variant_id);
+			if (avoid_liquids && m.fluid_index != blocky::NULL_FLUID_INDEX) {
+				return false;
+			}
+			return m.empty || m.box_collision_mask == 0 || m.box_collision_aabbs.empty();
+		}
+		return false;
+	};
+
+	// Deterministic Fisher-Yates shuffle of all (lx, lz) columns in block_size x block_size
+	const int xz_count = bs * bs;
+	StdVector<int> order;
+	order.resize(static_cast<size_t>(xz_count));
+	for (int i = 0; i < xz_count; ++i) {
+		order[static_cast<size_t>(i)] = i;
+	}
+	uint64_t rng_state = (static_cast<uint64_t>(static_cast<uint32_t>(block_x)) * 0x9E3779B97F4A7C15ULL) ^
+			(static_cast<uint64_t>(static_cast<uint32_t>(block_z)) * 0xBF58476D1CE4E5B9ULL) ^
+			(static_cast<uint64_t>(static_cast<uint32_t>(min_y)) * 0x94D049BB133111EBULL) ^
+			static_cast<uint64_t>(static_cast<uint32_t>(max_y));
+	for (int i = xz_count - 1; i > 0; --i) {
+		const int j = static_cast<int>(splitmix64_next(rng_state) % static_cast<uint64_t>(i + 1));
+		std::swap(order[static_cast<size_t>(i)], order[static_cast<size_t>(j)]);
+	}
+
+	const int origin_x = block_x << bs_po2;
+	const int origin_z = block_z << bs_po2;
+
+	for (int oi = 0; oi < xz_count && result.size() < max_points; ++oi) {
+		const int packed_xz = order[static_cast<size_t>(oi)];
+		const int lx = packed_xz & bs_mask;
+		const int lz = packed_xz >> bs_po2;
+
+		// Scan top-down to prioritize the upper surface over deep caves
+		for (int y = max_y; y >= min_y; --y) {
+			uint32_t ground_id = 0;
+			uint8_t ground_var = 0;
+			if (!sample_model(lx, y - 1, lz, ground_id, ground_var)) {
+				continue;
+			}
+			if (!is_ground_valid(ground_id, ground_var)) {
+				continue;
+			}
+			bool clear = true;
+			for (int dy = 0; dy < min_clearance_height; ++dy) {
+				uint32_t bid = 0;
+				uint8_t bvar = 0;
+				if (!sample_model(lx, y + dy, lz, bid, bvar) || !is_body_passable(bid, bvar)) {
+					clear = false;
+					break;
+				}
+			}
+			if (clear) {
+				result.push_back(Vector3i(origin_x + lx, y, origin_z + lz));
+				break; // One top-surface spawn point per (x, z) column
+			}
+		}
+	}
+
+	if (has_lib) {
+		library_ref->get_baked_data_rw_lock().read_unlock();
+	}
+	return result;
+}
+
+TypedArray<Vector3i> VoxelTerrain::find_spawn_points_in_block(
+		Vector3i bpos,
+		int max_points,
+		int min_clearance_height,
+		const PackedInt32Array &allowed_ground_ids,
+		bool avoid_liquids
+) const {
+	if (_data == nullptr) {
+		return TypedArray<Vector3i>();
+	}
+	const int bs = static_cast<int>(_data->get_block_size());
+	const int min_y = bpos.y * bs;
+	const int max_y = min_y + bs - 1;
+	return find_spawn_points_in_column(
+			bpos.x, bpos.z, min_y, max_y, max_points, min_clearance_height, allowed_ground_ids, avoid_liquids
+	);
 }
 
 void VoxelTerrain::process_meshing() {
@@ -2477,6 +2794,39 @@ void VoxelTerrain::_bind_methods() {
 	);
 
 	ClassDB::bind_method(D_METHOD("has_data_block", "block_position"), &Self::has_data_block);
+	ClassDB::bind_method(
+			D_METHOD(
+					"find_spawn_points_in_column",
+					"block_x",
+					"block_z",
+					"min_y",
+					"max_y",
+					"max_points",
+					"min_clearance_height",
+					"allowed_ground_ids",
+					"avoid_liquids"
+			),
+			&Self::find_spawn_points_in_column,
+			DEFVAL(4),
+			DEFVAL(2),
+			DEFVAL(PackedInt32Array()),
+			DEFVAL(true)
+	);
+	ClassDB::bind_method(
+			D_METHOD(
+					"find_spawn_points_in_block",
+					"bpos",
+					"max_points",
+					"min_clearance_height",
+					"allowed_ground_ids",
+					"avoid_liquids"
+			),
+			&Self::find_spawn_points_in_block,
+			DEFVAL(4),
+			DEFVAL(2),
+			DEFVAL(PackedInt32Array()),
+			DEFVAL(true)
+	);
 	ClassDB::bind_method(D_METHOD("is_area_meshed", "area_in_voxels"), &Self::_b_is_area_meshed);
 
 	ClassDB::bind_method(D_METHOD("debug_set_draw_enabled", "enabled"), &Self::debug_set_draw_enabled);
@@ -2592,6 +2942,7 @@ void VoxelTerrain::_bind_methods() {
 
 	// TODO Add back access to block, but with an API securing multithreaded access
 	ADD_SIGNAL(MethodInfo("block_loaded", PropertyInfo(Variant::VECTOR3I, "position")));
+	ADD_SIGNAL(MethodInfo("block_generated", PropertyInfo(Variant::VECTOR3I, "position")));
 	ADD_SIGNAL(MethodInfo("block_unloaded", PropertyInfo(Variant::VECTOR3I, "position")));
 
 	ADD_SIGNAL(MethodInfo("mesh_block_entered", PropertyInfo(Variant::VECTOR3I, "position")));

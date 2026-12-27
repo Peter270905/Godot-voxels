@@ -7,6 +7,7 @@
 #include "../../util/containers/std_unordered_map.h"
 #include "../../util/containers/std_vector.h"
 #include "../../util/godot/core/gdvirtual.h"
+#include "../../util/godot/core/typed_array.h"
 #include "../../util/godot/memory.h"
 #include "../../util/math/box3i.h"
 #include "../voxel_data_block_enter_info.h"
@@ -118,6 +119,25 @@ public:
 	bool try_set_block_data(Vector3i position, std::shared_ptr<VoxelBuffer> &voxel_data);
 
 	bool has_data_block(Vector3i position) const;
+
+	TypedArray<Vector3i> find_spawn_points_in_column(
+			int block_x,
+			int block_z,
+			int min_y,
+			int max_y,
+			int max_points = 4,
+			int min_clearance_height = 2,
+			const PackedInt32Array &allowed_ground_ids = PackedInt32Array(),
+			bool avoid_liquids = true
+	) const;
+
+	TypedArray<Vector3i> find_spawn_points_in_block(
+			Vector3i bpos,
+			int max_points = 4,
+			int min_clearance_height = 2,
+			const PackedInt32Array &allowed_ground_ids = PackedInt32Array(),
+			bool avoid_liquids = true
+	) const;
 
 	void set_bounds(Box3i box);
 	Box3i get_bounds() const;
@@ -246,6 +266,7 @@ private:
 	);
 
 	void emit_data_block_loaded(Vector3i bpos);
+	void emit_data_block_generated(Vector3i bpos);
 	void emit_data_block_unloaded(Vector3i bpos);
 
 	void emit_mesh_block_entered(Vector3i bpos);

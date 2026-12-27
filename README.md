@@ -112,7 +112,15 @@
 
 ---
 
-### 10. Jenova Framework (`Jenova-Runtime/`):
+### 10. Нативная поддержка спавна популяций на `VoxelTerrain`:
+* Сигнал **`block_generated(position: Vector3i)`** — эмитится только для впервые сгенерированных чанков (флаг `BlockDataOutput::is_generated`), в том числе при `stream.save_generator_output = true`, и не срабатывает при загрузке существующих чанков с диска. Существующий `block_loaded` не изменён.
+* Быстрые C++ методы поиска точек спавна с прямым чтением `VoxelData` / `VoxelBuffer` под `SpatialLock3D::Read`, поддержкой палитры v5, `CHANNEL_VARIANT`, приоритетом верхней поверхности и детерминированной перемешанной выборкой по `x/z`:
+  * `find_spawn_points_in_column(block_x, block_z, min_y, max_y, max_points = 4, min_clearance_height = 2, allowed_ground_ids = [], avoid_liquids = true) -> Array[Vector3i]`
+  * `find_spawn_points_in_block(bpos, max_points = 4, min_clearance_height = 2, allowed_ground_ids = [], avoid_liquids = true) -> Array[Vector3i]`
+
+---
+
+### 11. Jenova Framework (`Jenova-Runtime/`):
 * Нативная интеграция C++20/C++23 скриптинга в редактор Godot.
 * Горячая перезагрузка C++ модулей во время разработки без перезапуска редактора.
 

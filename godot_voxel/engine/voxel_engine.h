@@ -96,6 +96,7 @@ public:
 		bool initial_load;
 		bool had_instances;
 		bool had_voxels;
+		bool is_generated = false;
 	};
 
 #ifdef VOXEL_ENABLE_SMOOTH_MESHING

@@ -138,6 +138,10 @@ void VoxelPathfinder::set_max_iterations(int max_iter) {
 	_profile.max_iterations = math::clamp(max_iter, 16, 200000);
 }
 
+void VoxelPathfinder::set_heuristic_weight(float weight) {
+	_profile.heuristic_weight = math::clamp(weight, 1.0f, 4.0f);
+}
+
 void VoxelPathfinder::set_max_radius(int radius) {
 	_profile.max_radius = math::clamp(radius, 1, 512);
 }
@@ -203,6 +207,9 @@ void VoxelPathfinder::set_agent_profile(const Dictionary &p) {
 	if (p.has("max_iterations")) {
 		set_max_iterations(int(p["max_iterations"]));
 	}
+	if (p.has("heuristic_weight")) {
+		set_heuristic_weight(float(p["heuristic_weight"]));
+	}
 	if (p.has("max_radius")) {
 		set_max_radius(int(p["max_radius"]));
 	}
@@ -230,6 +237,7 @@ Dictionary VoxelPathfinder::get_agent_profile() const {
 	d["cost_hazard"] = _profile.cost_hazard;
 	d["cost_door_closed"] = _profile.cost_door_closed;
 	d["max_iterations"] = _profile.max_iterations;
+	d["heuristic_weight"] = _profile.heuristic_weight;
 	d["max_radius"] = _profile.max_radius;
 	return d;
 }
@@ -597,7 +605,91 @@ bool VoxelPathfinder::can_step_to(Vector3i cur, Vector3i next, float &out_move_c
 	return true;
 }
 
-bool VoxelPathfinder::find_nearest_standable(Vector3i pos, int radius, Vector3i &out_pos) {
+bool VoxelPathfinder::has_unblocked_snap_line(Vector3i from, Vector3i to) {
+	if (from == to) {
+		return true;
+	}
+	// Allow tiny vertical adjustment directly in place (e.g. slightly inside a slab/ground)
+	if (from.x == to.x && from.z == to.z && Math::abs(to.y - from.y) <= 1) {
+		return true;
+	}
+
+	// Check footprint center line between from and to using Amanatides-Woo DDA
+	// (no snapping through thin fences, walls, or closed doors!)
+	const float half_w = static_cast<float>(_profile.width) * 0.5f;
+	const Vector3 p0(from.x + half_w, from.y + 0.5f, from.z + half_w);
+	const Vector3 p1(to.x + half_w, to.y + 0.5f, to.z + half_w);
+	const Vector3 delta = p1 - p0;
+
+	Vector3i cur = from;
+	const int step_x = (delta.x > 0.0f) ? 1 : ((delta.x < 0.0f) ? -1 : 0);
+	const int step_y = (delta.y > 0.0f) ? 1 : ((delta.y < 0.0f) ? -1 : 0);
+	const int step_z = (delta.z > 0.0f) ? 1 : ((delta.z < 0.0f) ? -1 : 0);
+
+	constexpr float INF = 1e30f;
+	const float t_delta_x = (step_x != 0) ? Math::abs(1.0f / delta.x) : INF;
+	const float t_delta_y = (step_y != 0) ? Math::abs(1.0f / delta.y) : INF;
+	const float t_delta_z = (step_z != 0) ? Math::abs(1.0f / delta.z) : INF;
+
+	float t_max_x = (step_x != 0) ? (0.5f * t_delta_x) : INF;
+	float t_max_y = (step_y != 0) ? (0.5f * t_delta_y) : INF;
+	float t_max_z = (step_z != 0) ? (0.5f * t_delta_z) : INF;
+
+	auto is_barrier_at = [&](Vector3i cell) -> bool {
+		const BlockCategory cat = sample_category(cell);
+		return cat == BLOCK_SOLID || cat == BLOCK_OBSTACLE || cat == BLOCK_UNLOADED ||
+				(cat == BLOCK_DOOR_CLOSED && !_profile.can_open_doors);
+	};
+
+	const int max_steps = Math::abs(to.x - from.x) + Math::abs(to.y - from.y) + Math::abs(to.z - from.z) + 2;
+	for (int s = 0; s < max_steps; ++s) {
+		if (cur != from) {
+			const int w = _profile.width;
+			for (int dz = 0; dz < w; ++dz) {
+				for (int dx = 0; dx < w; ++dx) {
+					if (is_barrier_at(Vector3i(cur.x + dx, cur.y, cur.z + dz))) {
+						return false;
+					}
+				}
+			}
+		}
+		if (cur == to) {
+			return true;
+		}
+		const float tie_eps = 1e-4f;
+		const Vector3i prev = cur;
+		if (t_max_x < t_max_y - tie_eps) {
+			if (Math::abs(t_max_x - t_max_z) <= tie_eps && step_x != 0 && step_z != 0) {
+				// Diagonal tie: reject if either side cell is a barrier
+				if (is_barrier_at(Vector3i(prev.x + step_x, prev.y, prev.z)) ||
+					is_barrier_at(Vector3i(prev.x, prev.y, prev.z + step_z))) {
+					return false;
+				}
+				cur.x += step_x;
+				cur.z += step_z;
+				t_max_x += t_delta_x;
+				t_max_z += t_delta_z;
+			} else if (t_max_x < t_max_z) {
+				cur.x += step_x;
+				t_max_x += t_delta_x;
+			} else {
+				cur.z += step_z;
+				t_max_z += t_delta_z;
+			}
+		} else {
+			if (t_max_y < t_max_z) {
+				cur.y += step_y;
+				t_max_y += t_delta_y;
+			} else {
+				cur.z += step_z;
+				t_max_z += t_delta_z;
+			}
+		}
+	}
+	return false;
+}
+
+bool VoxelPathfinder::find_nearest_standable(Vector3i pos, int radius, Vector3i &out_pos, bool block_across_walls) {
 	float dummy_cost = 0.0f;
 	bool dummy_half = false;
 	if (is_standable_internal(pos, dummy_cost, dummy_half)) {
@@ -614,8 +706,10 @@ bool VoxelPathfinder::find_nearest_standable(Vector3i pos, int radius, Vector3i 
 					}
 					const Vector3i cand(pos.x + dx, pos.y + dy, pos.z + dz);
 					if (is_standable_internal(cand, dummy_cost, dummy_half)) {
-						out_pos = cand;
-						return true;
+						if (!block_across_walls || has_unblocked_snap_line(pos, cand)) {
+							out_pos = cand;
+							return true;
+						}
 					}
 				}
 			}
@@ -672,7 +766,7 @@ int VoxelPathfinder::get_block_category_at(Vector3i pos) {
 }
 
 bool VoxelPathfinder::check_line_clear(Vector3i from, Vector3i to) {
-	// 3D Amanatides-Woo DDA grid traversal from voxel center to voxel center
+	// 3D Amanatides-Woo DDA grid traversal with strict diagonal anti-corner-cutting
 	const Vector3 p0(from.x + 0.5f, from.y + 0.5f, from.z + 0.5f);
 	const Vector3 p1(to.x + 0.5f, to.y + 0.5f, to.z + 0.5f);
 	const Vector3 delta = p1 - p0;
@@ -683,6 +777,7 @@ bool VoxelPathfinder::check_line_clear(Vector3i from, Vector3i to) {
 	const int step_z = (delta.z > 0.0f) ? 1 : ((delta.z < 0.0f) ? -1 : 0);
 
 	constexpr float INF = 1e30f;
+	constexpr float TIE_EPS = 1e-4f;
 	const float t_delta_x = (step_x != 0) ? Math::abs(1.0f / delta.x) : INF;
 	const float t_delta_y = (step_y != 0) ? Math::abs(1.0f / delta.y) : INF;
 	const float t_delta_z = (step_z != 0) ? Math::abs(1.0f / delta.z) : INF;
@@ -705,22 +800,63 @@ bool VoxelPathfinder::check_line_clear(Vector3i from, Vector3i to) {
 			return true;
 		}
 
-		if (t_max_x < t_max_y) {
-			if (t_max_x < t_max_z) {
-				cur.x += step_x;
-				t_max_x += t_delta_x;
+		const Vector3i prev = cur;
+		bool stepped_x = false;
+		bool stepped_z = false;
+		bool stepped_y = false;
+
+		if (t_max_x < t_max_y - TIE_EPS) {
+			if (Math::abs(t_max_x - t_max_z) <= TIE_EPS && step_x != 0 && step_z != 0) {
+				stepped_x = true;
+				stepped_z = true;
+			} else if (t_max_x < t_max_z) {
+				stepped_x = true;
 			} else {
-				cur.z += step_z;
-				t_max_z += t_delta_z;
+				stepped_z = true;
 			}
 		} else {
-			if (t_max_y < t_max_z) {
-				cur.y += step_y;
-				t_max_y += t_delta_y;
+			if (Math::abs(t_max_y - t_max_z) <= TIE_EPS && step_y != 0 && step_z != 0) {
+				stepped_y = true;
+				stepped_z = true;
+			} else if (t_max_y < t_max_z) {
+				stepped_y = true;
 			} else {
-				cur.z += step_z;
-				t_max_z += t_delta_z;
+				stepped_z = true;
 			}
+		}
+
+		if (stepped_x) {
+			cur.x += step_x;
+			t_max_x += t_delta_x;
+		}
+		if (stepped_y) {
+			cur.y += step_y;
+			t_max_y += t_delta_y;
+		}
+		if (stepped_z) {
+			cur.z += step_z;
+			t_max_z += t_delta_z;
+		}
+
+		// Anti-corner-cutting check for any diagonal step (exact or near-tie)
+		const int check_y = math::max(prev.y, cur.y);
+		if (cur.x != prev.x && cur.z != prev.z) {
+			if (!is_footprint_clear(Vector3i(cur.x, check_y, prev.z), _profile.height, dummy_cost) ||
+				!is_footprint_clear(Vector3i(prev.x, check_y, cur.z), _profile.height, dummy_cost)) {
+				return false;
+			}
+		} else if ((stepped_x || stepped_z) && Math::abs(t_max_x - t_max_z) <= TIE_EPS && step_x != 0 && step_z != 0) {
+			// Guard near-corner grazes when t_max_x and t_max_z converge at a fence post
+			if (!is_footprint_clear(Vector3i(prev.x + step_x, check_y, prev.z), _profile.height, dummy_cost) ||
+				!is_footprint_clear(Vector3i(prev.x, check_y, prev.z + step_z), _profile.height, dummy_cost)) {
+				return false;
+			}
+		}
+
+		// Ensure the step itself respects headroom/overhang/diagonal rules
+		float move_cost = 0.0f;
+		if (!can_step_to(prev, cur, move_cost)) {
+			return false;
 		}
 	}
 	return false;
@@ -915,14 +1051,16 @@ bool VoxelPathfinder::run_astar(Vector3i start, Vector3i target, StdVector<Vecto
 	_heap.clear();
 
 	const float start_h = octile_heuristic_3d(actual_start, actual_target, _profile.allow_diagonal);
-	_nodes.push_back(SearchNode{ actual_start, 0.0f, start_h, UINT32_MAX, false });
+	const float h_weight = _profile.heuristic_weight;
+	const float start_f = start_h * h_weight;
+	_nodes.push_back(SearchNode{ actual_start, 0.0f, start_f, UINT32_MAX, false });
 	bool inserted = false;
 	uint32_t *slot = find_or_insert_node(actual_start, inserted);
 	if (slot == nullptr) {
 		return false;
 	}
 	*slot = 0;
-	heap_push(HeapEntry{ start_h, 0 });
+	heap_push(HeapEntry{ start_f, 0 });
 
 	uint32_t best_idx = 0;
 	float best_h = start_h;
@@ -986,28 +1124,39 @@ bool VoxelPathfinder::run_astar(Vector3i start, Vector3i target, StdVector<Vecto
 				float move_cost = 0.0f;
 				if (!can_step_to(cur_pos, next_pos, move_cost)) {
 					if (n_inserted) {
-						// Mark unreachable placeholder node as closed so we don't re-evaluate it
-						const uint32_t dead_idx = static_cast<uint32_t>(_nodes.size());
-						_nodes.push_back(SearchNode{ next_pos, 1e30f, 1e30f, UINT32_MAX, true });
-						*n_slot = dead_idx;
+						// Only permanently close next_pos if the cell itself is unstandable.
+						// Do NOT poison a valid doorway/corner anchor just because a diagonal step into it was blocked!
+						float sc = 0.0f;
+						bool sh = false;
+						if (!is_standable_internal(next_pos, sc, sh)) {
+							const uint32_t dead_idx = static_cast<uint32_t>(_nodes.size());
+							_nodes.push_back(SearchNode{ next_pos, 1e30f, 1e30f, UINT32_MAX, true });
+							*n_slot = dead_idx;
+						} else {
+							// Revert map insertion so a valid cardinal neighbor can visit next_pos later
+							_nodes.push_back(SearchNode{ next_pos, 1e30f, 1e30f, UINT32_MAX, false });
+							*n_slot = static_cast<uint32_t>(_nodes.size()) - 1;
+						}
 					}
 					continue;
 				}
 
 				const float new_g = cur_g + move_cost;
 				const float h = octile_heuristic_3d(next_pos, actual_target, _profile.allow_diagonal);
+				// Small tie-breaker favors nodes closer to goal when f values match (helps route around long walls)
+				const float new_f = new_g + h * h_weight * 1.001f;
 				if (n_inserted) {
 					const uint32_t new_idx = static_cast<uint32_t>(_nodes.size());
-					_nodes.push_back(SearchNode{ next_pos, new_g, new_g + h, cur_idx, false });
+					_nodes.push_back(SearchNode{ next_pos, new_g, new_f, cur_idx, false });
 					*n_slot = new_idx;
-					heap_push(HeapEntry{ new_g + h, new_idx });
+					heap_push(HeapEntry{ new_f, new_idx });
 				} else {
 					const uint32_t existing_idx = *n_slot;
 					if (new_g < _nodes[existing_idx].g) {
 						_nodes[existing_idx].g = new_g;
-						_nodes[existing_idx].f = new_g + h;
+						_nodes[existing_idx].f = new_f;
 						_nodes[existing_idx].parent = cur_idx;
-						heap_push(HeapEntry{ new_g + h, existing_idx });
+						heap_push(HeapEntry{ new_f, existing_idx });
 					}
 				}
 			}
@@ -1102,8 +1251,10 @@ TypedArray<Vector3i> VoxelPathfinder::find_path(Vector3i start, Vector3i target)
 }
 
 PackedVector3Array VoxelPathfinder::find_path_world(Vector3 start_world, Vector3 target_world) {
-	const Vector3i s = math::floor_to_int(start_world);
-	const Vector3i t = math::floor_to_int(target_world);
+	// World positions represent the agent's center; convert to min-corner footprint anchor
+	const float off = static_cast<float>(_profile.width) * 0.5f - 0.5f;
+	const Vector3i s = math::floor_to_int(start_world - Vector3(off, 0.0f, off));
+	const Vector3i t = math::floor_to_int(target_world - Vector3(off, 0.0f, off));
 	PackedVector3Array result;
 	if (!run_astar(s, t, _tmp_path)) {
 		return result;
@@ -1188,6 +1339,8 @@ void VoxelPathfinder::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("is_smooth_path_enabled"), &VoxelPathfinder::is_smooth_path_enabled);
 	ClassDB::bind_method(D_METHOD("set_max_iterations", "max_iter"), &VoxelPathfinder::set_max_iterations);
 	ClassDB::bind_method(D_METHOD("get_max_iterations"), &VoxelPathfinder::get_max_iterations);
+	ClassDB::bind_method(D_METHOD("set_heuristic_weight", "weight"), &VoxelPathfinder::set_heuristic_weight);
+	ClassDB::bind_method(D_METHOD("get_heuristic_weight"), &VoxelPathfinder::get_heuristic_weight);
 	ClassDB::bind_method(D_METHOD("set_max_radius", "radius"), &VoxelPathfinder::set_max_radius);
 	ClassDB::bind_method(D_METHOD("get_max_radius"), &VoxelPathfinder::get_max_radius);
 

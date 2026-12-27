@@ -223,6 +223,7 @@ void GenerateBlockTask::apply_result() {
 			} else {
 				o.type = VoxelEngine::BlockDataOutput::TYPE_GENERATED;
 			}
+			o.is_generated = true;
 			o.max_lod_hint = _max_lod_hint;
 			o.initial_load = false;
 

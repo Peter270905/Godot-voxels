@@ -172,6 +172,7 @@ void LoadBlockDataTask::apply_result() {
 			o.max_lod_hint = _max_lod_hint;
 			o.initial_load = false;
 			o.type = VoxelEngine::BlockDataOutput::TYPE_LOADED;
+			o.is_generated = false;
 
 			VoxelEngine::VolumeCallbacks callbacks = VoxelEngine::get_singleton().get_volume_callbacks(_volume_id);
 			CRASH_COND(callbacks.data_output_callback == nullptr);

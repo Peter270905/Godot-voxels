@@ -60,7 +60,8 @@ public:
 		float cost_liquid = 4.0f;
 		float cost_hazard = 12.0f;
 		float cost_door_closed = 1.5f;
-		int max_iterations = 2048;
+		float heuristic_weight = 1.15f;
+		int max_iterations = 4096;
 		int max_radius = 48;
 	};
 
@@ -119,6 +120,9 @@ public:
 
 	void set_max_iterations(int max_iter);
 	int get_max_iterations() const { return _profile.max_iterations; }
+
+	void set_heuristic_weight(float weight);
+	float get_heuristic_weight() const { return _profile.heuristic_weight; }
 
 	void set_max_radius(int radius);
 	int get_max_radius() const { return _profile.max_radius; }
@@ -186,7 +190,8 @@ private:
 	bool is_footprint_clear(Vector3i anchor, int height, float &out_extra_cost);
 	bool is_standable_internal(Vector3i anchor, float &out_extra_cost, bool &out_on_half_step);
 	bool can_step_to(Vector3i cur, Vector3i next, float &out_move_cost);
-	bool find_nearest_standable(Vector3i pos, int radius, Vector3i &out_pos);
+	bool find_nearest_standable(Vector3i pos, int radius, Vector3i &out_pos, bool block_across_walls = true);
+	bool has_unblocked_snap_line(Vector3i from, Vector3i to);
 	bool check_line_clear(Vector3i from, Vector3i to);
 
 	bool run_astar(Vector3i start, Vector3i target, StdVector<Vector3i> &out_path);
